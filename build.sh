@@ -12,6 +12,9 @@ SRC=$(cd "${1:-$HERE/../immortalwrt}" && pwd)
 
 cd "$SRC"
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "STOP: $SRC is not a git checkout" >&2; exit 1; }
+# git am needs a committer identity; the runner has none.
+git config user.name  "${BE5000_GIT_NAME:-yuzhuc}"
+git config user.email "${BE5000_GIT_EMAIL:-yuzhuc@users.noreply.github.com}"
 # 1. The BE5000 patch series, in order. Patches already committed (after a
 #    stopped run) are skipped, so 'sh build.sh' resumes after a conflict.
 git checkout -B be5000-immortal
