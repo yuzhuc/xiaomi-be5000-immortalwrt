@@ -1,16 +1,14 @@
-From 6d8237ad3d368a00f13c54a58ab8ca0e9089b60d Mon Sep 17 00:00:00 2001
+From 2d7dc77954b245bda2dc5ac5488da25512241bfa Mon Sep 17 00:00:00 2001
 From: Ray Liu <ray.xy.liu@gmail.com>
-Date: Fri, 25 Sep 2026 05:46:05 +0200
-Subject: [PATCH 013/162] uboot-airoha: add AN7563 support
+Date: Fri, 25 Dec 2026 21:45:36 +0800
+Subject: [PATCH] uboot-airoha: add AN7563 support
 
-Build U-Boot for AN7563/AN7552 with the shared Airoha clock, reset and
-Ethernet drivers. Add the GDM1 child required by the multi-MAC driver
-and enable switch MDIO for serial/TFTP recovery.
+Produce a raw U-Boot binary. BL2 and BL31 are external prerequisites.
 
-Produce a raw U-Boot binary. BL2 and BL31 are external prerequisites and
-are not redistributed or assembled into a boot image by this package.
+cherry-picked: adapted to current immortalwrt UBOOT_TARGETS list
 
 Signed-off-by: Ray Liu <ray.xy.liu@gmail.com>
+
 Signed-off-by: Iscle <albertiscle9@gmail.com>
 ---
  package/boot/uboot-airoha/Makefile            |  11 +
@@ -19,10 +17,10 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
  create mode 100644 package/boot/uboot-airoha/patches/310-airoha-add-support-for-Airoha-AN7563-SoC.patch
 
 diff --git a/package/boot/uboot-airoha/Makefile b/package/boot/uboot-airoha/Makefile
-index 7189fa6184..9ba558c98d 100644
+index bded069..a417284 100644
 --- a/package/boot/uboot-airoha/Makefile
 +++ b/package/boot/uboot-airoha/Makefile
-@@ -81,7 +81,15 @@ define U-Boot/en7523_rfb
+@@ -88,7 +88,15 @@ define U-Boot/en7523_rfb
    BL31_IMAGE:=en7523-bl31.bin
  endef
  
@@ -36,9 +34,9 @@ index 7189fa6184..9ba558c98d 100644
  UBOOT_TARGETS := \
 +	an7563_rfb \
  	an7581_gemtek_w1700k \
+ 	an7581_gemtek_xr1710g \
  	an7581_nokia_valyrian \
- 	an7581_nokia_xg-040g-md \
-@@ -117,6 +125,9 @@ endef
+@@ -125,6 +133,9 @@ endef
  
  define Build/InstallDev
  	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)
@@ -50,7 +48,7 @@ index 7189fa6184..9ba558c98d 100644
  	$(INSTALL_DATA) $(PKG_BUILD_DIR)/u-boot.dtb \
 diff --git a/package/boot/uboot-airoha/patches/310-airoha-add-support-for-Airoha-AN7563-SoC.patch b/package/boot/uboot-airoha/patches/310-airoha-add-support-for-Airoha-AN7563-SoC.patch
 new file mode 100644
-index 0000000000..526d878a2e
+index 0000000..526d878
 --- /dev/null
 +++ b/package/boot/uboot-airoha/patches/310-airoha-add-support-for-Airoha-AN7563-SoC.patch
 @@ -0,0 +1,713 @@
@@ -768,5 +766,5 @@ index 0000000000..526d878a2e
 +2.43.0
 +
 -- 
-2.47.3
+2.45.1.windows.1
 
