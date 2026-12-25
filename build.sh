@@ -24,7 +24,7 @@ n=0
 for p in "$HERE"/patches/*.patch; do
 	n=$((n+1))
 	subj=$(grep -m1 '^Subject: ' "$p" | sed 's/^Subject: \[PATCH [0-9]*\/[0-9]*\] //')
-	if git log -q -F -s --grep="$subj"; then
+	if [ -n "$(git log -F --grep="$subj" --oneline)" ]; then
 		echo "[$n/$total] already applied: $(basename "$p")"
 		continue
 	fi
@@ -39,15 +39,16 @@ done
 #    packages of config/diffconfig need. A package missing from every feed
 #    is skipped (with a warning) by 'make defconfig', so the build still works.
 # idempotent: only add the feeds if a previous run has not added them yet
-if ! grep -q '^src-git be5000-passwall' feeds.conf.default; then
+# (feeds script requires word-only feed names, no dashes)
+if ! grep -q '^src-git be5000passwall ' feeds.conf.default; then
 cat >> feeds.conf.default <<'EOF'
-src-git be5000-passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git
-src-git be5000-passwall-packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git
-src-git be5000-passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git
-src-git be5000-openclash https://github.com/vernesong/OpenClash.git
-src-git be5000-nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git
-src-git be5000-podkop https://github.com/itdoginfo/podkop.git
-src-git be5000-youtubeUnblock https://github.com/Waujito/youtubeUnblock.git
+src-git be5000passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git
+src-git be5000passwallpackages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git
+src-git be5000passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git
+src-git be5000openclash https://github.com/vernesong/OpenClash.git
+src-git be5000nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git
+src-git be5000podkop https://github.com/itdoginfo/podkop.git
+src-git be5000youtubeUnblock https://github.com/Waujito/youtubeUnblock.git
 EOF
 fi
 ./scripts/feeds update -a
