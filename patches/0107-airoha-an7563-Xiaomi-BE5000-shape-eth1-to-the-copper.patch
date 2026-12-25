@@ -1,0 +1,96 @@
+From f9fe114a2d7885a761fa0a730abe2b3e3ab60d7e Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Wed, 4 Nov 2026 03:54:37 +0000
+Subject: [PATCH 107/162] airoha: an7563: Xiaomi BE5000: shape eth1 to the
+ copper link rate below 2.5G
+
+With the EN8811H on a 1G (or slower) copper link the PHY rate-matches
+with PAUSE frames. CPU frames that burst into the paused GDM2 overflow
+the 68 KB on-chip packet buffer and the frame engine drops them
+(PSE_DROP_CNT port 0 grows by exactly the number of TCP retransmits).
+A procd service watches the eth1 link and puts a tbf at 95% of the link
+rate on eth1 while it runs at 10/100/1000 Mbit/s, removing it at 2.5G.
+
+Bench (eth1 at 1G into a 2.5G router port, router-own iperf3): 0 PSE
+drops instead of 170-450 per run, 555-596 Mbit/s single stream instead
+of 440-465, 515 Mbit/s with 4 streams and 0 retransmits. Hardware
+offloaded flows bypass the qdisc and are not covered.
+---
+ .../base-files/etc/init.d/be5000-eth1-shaper  | 12 +++++
+ .../base-files/usr/sbin/be5000-eth1-shaper    | 45 +++++++++++++++++++
+ 2 files changed, 57 insertions(+)
+ create mode 100755 target/linux/airoha/an7563/base-files/etc/init.d/be5000-eth1-shaper
+ create mode 100755 target/linux/airoha/an7563/base-files/usr/sbin/be5000-eth1-shaper
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/init.d/be5000-eth1-shaper b/target/linux/airoha/an7563/base-files/etc/init.d/be5000-eth1-shaper
+new file mode 100755
+index 0000000000..f4cd4eb6cf
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/init.d/be5000-eth1-shaper
+@@ -0,0 +1,12 @@
++#!/bin/sh /etc/rc.common
++# Keep eth1 shaped to the copper link rate when the PHY runs below 2.5 Gbit/s
++
++START=99
++USE_PROCD=1
++
++start_service() {
++	procd_open_instance
++	procd_set_param command /usr/sbin/be5000-eth1-shaper
++	procd_set_param respawn
++	procd_close_instance
++}
+diff --git a/target/linux/airoha/an7563/base-files/usr/sbin/be5000-eth1-shaper b/target/linux/airoha/an7563/base-files/usr/sbin/be5000-eth1-shaper
+new file mode 100755
+index 0000000000..8233f8a40e
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/usr/sbin/be5000-eth1-shaper
+@@ -0,0 +1,45 @@
++#!/bin/sh
++# Shape CPU-originated traffic on eth1 to the copper link rate while the
++# EN8811H runs below 2.5 Gbit/s. The PHY rate-matches a slower copper link
++# with PAUSE frames; CPU frames that burst into the paused port overflow
++# the small on-chip packet buffer and the frame engine drops them
++# (PSE_DROP_CNT port 0), which costs TCP about half its throughput.
++# Hardware-offloaded flows do not pass this qdisc.
++
++DEV=eth1
++TAG=eth1-shaper
++
++current_root() {
++	tc qdisc show dev "$DEV" 2>/dev/null | sed -n 's/^qdisc \([a-z_]*\) .*root.*/\1/p' | head -n1
++}
++
++apply() {
++	local speed rate root
++	speed=$(cat /sys/class/net/$DEV/speed 2>/dev/null) || return 0
++	root=$(current_root)
++	case "$speed" in
++	10|100|1000)
++		case "$root" in
++		""|mq|noqueue|fq_codel|pfifo_fast|tbf) ;;
++		*) return 0 ;;	# somebody else's qdisc (SQM): leave it
++		esac
++		rate=$((speed * 95 / 100))mbit
++		if tc qdisc replace dev "$DEV" root handle 1: tbf rate "$rate" burst 16k latency 50ms 2>/dev/null; then
++			logger -t "$TAG" "link $speed Mbit/s: tbf $rate on $DEV"
++		fi
++		;;
++	*)
++		if [ "$root" = tbf ]; then
++			tc qdisc del dev "$DEV" root 2>/dev/null
++			logger -t "$TAG" "link ${speed:-down}: shaper removed from $DEV"
++		fi
++		;;
++	esac
++}
++
++apply
++ip monitor link 2>/dev/null | while read -r line; do
++	case "$line" in
++	*" $DEV: "*|*" $DEV@"*) sleep 2; apply ;;
++	esac
++done
+-- 
+2.47.3
+

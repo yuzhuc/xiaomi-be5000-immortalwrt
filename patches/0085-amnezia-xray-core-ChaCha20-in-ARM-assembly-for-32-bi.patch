@@ -1,0 +1,1286 @@
+From 5151b9eb6b5e5a11ef39174379e9e698ac9b4feb Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Thu, 22 Oct 2026 07:52:06 +0000
+Subject: [PATCH 085/162] amnezia-xray-core: ChaCha20 in ARM assembly for
+ 32-bit ARM
+
+x/crypto has assembly ChaCha20 for arm64, ppc64 and s390x only; on 32-bit
+ARM it runs generic Go, which spills the 16 state words and makes
+ChaCha20 the slower half of the AEAD after the Poly1305 change.
+
+Add chacha_arm.s to the patched x/crypto copy: one block at a time, rows
+a and b in registers, rows c and d loaded two quarter rounds at a time,
+the two quarter rounds interleaved for dual issue, and the rotations
+folded into the barrel shifter (every b and d word keeps a known pending
+rotation, so the 20 unrolled rounds use fixed shifts). The x/crypto
+chacha20 and chacha20poly1305 tests pass on the router.
+
+On the BE5000 ChaCha20 goes from 36 to 65 MB/s and ChaCha20-Poly1305 from
+21 to 28 MB/s per core (17 MB/s with stock x/crypto). Xray through the
+router (VLESS + Reality, NPU off): Vision 117/131 -> 138/154 Mbit/s up/down,
+xhttp 129/110 -> 137/117.
+---
+ .../services/amnezia-xray-core/Makefile       |   13 +-
+ .../xcrypto/chacha20/chacha_arm.go            |   21 +
+ .../xcrypto/chacha20/chacha_arm.s             | 1144 +++++++++++++++++
+ .../xcrypto/chacha20/chacha_noasm.go          |   13 +
+ .../{ => internal/poly1305}/sum_generic.go    |    0
+ .../{ => internal/poly1305}/update_arm.go     |    0
+ .../{ => internal/poly1305}/update_other.go   |    0
+ 7 files changed, 1185 insertions(+), 6 deletions(-)
+ create mode 100644 package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.go
+ create mode 100644 package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.s
+ create mode 100644 package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_noasm.go
+ rename package/network/services/amnezia-xray-core/xcrypto/{ => internal/poly1305}/sum_generic.go (100%)
+ rename package/network/services/amnezia-xray-core/xcrypto/{ => internal/poly1305}/update_arm.go (100%)
+ rename package/network/services/amnezia-xray-core/xcrypto/{ => internal/poly1305}/update_other.go (100%)
+
+diff --git a/package/network/services/amnezia-xray-core/Makefile b/package/network/services/amnezia-xray-core/Makefile
+index 0cf5b84440..1a1ffd6ada 100644
+--- a/package/network/services/amnezia-xray-core/Makefile
++++ b/package/network/services/amnezia-xray-core/Makefile
+@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=amnezia-xray-core
+ PKG_VERSION:=26.7.28
+-PKG_RELEASE:=3
++PKG_RELEASE:=4
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL:=https://github.com/amnezia-vpn/amnezia-xray-core.git
+@@ -26,10 +26,11 @@ GO_PKG_LDFLAGS_X:= \
+ include $(INCLUDE_DIR)/package.mk
+ include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
+ 
+-# x/crypto computes Poly1305 with 64-bit limbs (bits.Mul64: four multiplies
+-# on 32-bit ARM). Build against a copy of the module with a 26-bit-limb
+-# update for GOARCH=arm when the version matches: ChaCha20-Poly1305 gets
+-# ~24% faster on the AN7563.
++# x/crypto has no 32-bit ARM code for ChaCha20-Poly1305: ChaCha20 is generic
++# Go and Poly1305 uses 64-bit limbs (bits.Mul64: four multiplies on 32-bit
++# ARM). Build against a copy of the module with ARM assembly for ChaCha20 and
++# a 26-bit-limb Poly1305 for GOARCH=arm when the version matches: the AEAD
++# gets ~65% faster on the AN7563.
+ XCRYPTO_VERSION:=v0.54.0
+ 
+ define Build/Compile
+@@ -40,7 +41,7 @@ define Build/Compile
+ 		rm -rf third_party/x-crypto && mkdir -p third_party && \
+ 		cp -r $(GO_MOD_CACHE_DIR)/golang.org/x/crypto@$(XCRYPTO_VERSION) third_party/x-crypto && \
+ 		chmod -R u+w third_party/x-crypto && \
+-		cp $(CURDIR)/xcrypto/*.go third_party/x-crypto/internal/poly1305/ && \
++		cp -r $(CURDIR)/xcrypto/. third_party/x-crypto/ && \
+ 		$(GO_GENERAL_BUILD_CONFIG_VARS) $(GO_PKG_BUILD_CONFIG_VARS) $(GO_PKG_VARS) \
+ 			go mod edit -replace golang.org/x/crypto=./third_party/x-crypto; \
+ 	fi
+diff --git a/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.go b/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.go
+new file mode 100644
+index 0000000000..4968b624f2
+--- /dev/null
++++ b/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.go
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build gc && !purego
++
++package chacha20
++
++const bufSize = blockSize
++
++//go:noescape
++func xorKeyStreamARM(dst, src []byte, key *[8]uint32, nonce *[3]uint32, counter *uint32)
++
++func (c *Cipher) xorKeyStreamBlocks(dst, src []byte) {
++	if len(dst) != len(src) || len(dst)%blockSize != 0 {
++		panic("chacha20: internal error: wrong dst and/or src length")
++	}
++	if len(src) > 0 {
++		xorKeyStreamARM(dst, src, &c.key, &c.nonce, &c.counter)
++	}
++}
+diff --git a/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.s b/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.s
+new file mode 100644
+index 0000000000..b609951ebd
+--- /dev/null
++++ b/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_arm.s
+@@ -0,0 +1,1144 @@
++// Copyright 2026 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build gc && !purego
++
++#include "textflag.h"
++
++// ChaCha20 for 32-bit ARM without NEON, one 64-byte block at a time, with
++// the 20 rounds unrolled.
++//
++// Rows a and b of the state (x0-x7) live in R0-R7. Rows c and d (x8-x15)
++// live on the stack and are loaded two quarter rounds at a time into R8,
++// R9, R12 and R14; the two quarter rounds are interleaved for dual issue.
++// R10 (g) and R11 (assembler temporary) are not touched.
++//
++// The rotations are folded into the barrel shifter: a word of row b or d
++// is kept as r with true value ROR(r, p), and every use shifts the operand
++// instead of rotating the word. Rows a and c only take additions and stay
++// unrotated. After round k every b word carries p = 13k mod 32 and every d
++// word p = 8k mod 32, so each round uses fixed shifts; after round 20, b
++// carries 4 and d carries 0.
++//
++// The rounds are written out from the quarter round
++//	a += b; d ^= a; d <<<= 16; c += d; b ^= c; b <<<= 12;
++//	a += b; d ^= a; d <<<= 8;  c += d; b ^= c; b <<<= 7
++// with those pending rotations applied.
++//
++// Frame layout (offsets from R13):
++//	4-67	initial state s0-s15 (s12 is the block counter)
++//	68-99	working words x8-x15
++//	100	dst pointer, 104 src pointer, 108 blocks left
++
++#define ST(n) (4+4*(n))(R13)
++#define X(n) (68+4*((n)-8))(R13)
++
++// Output word n: (x + s) ^ src, stored to dst. x is in reg, src in R9,
++// dst in R12; uses R8.
++#define OUT(n, reg) \
++	MOVW	ST(n), R8;		\
++	ADD	R8, reg;		\
++	MOVW	(4*(n))(R9), R8;	\
++	EOR	R8, reg;		\
++	MOVW	reg, (4*(n))(R12)
++
++// func xorKeyStreamARM(dst, src []byte, key *[8]uint32, nonce *[3]uint32, counter *uint32)
++TEXT ·xorKeyStreamARM(SB), NOSPLIT, $112-36
++	MOVW	dst_base+0(FP), R0
++	MOVW	R0, 100(R13)
++	MOVW	src_base+12(FP), R0
++	MOVW	R0, 104(R13)
++	MOVW	src_len+16(FP), R0
++	MOVW	R0>>6, R0
++	MOVW	R0, 108(R13)
++
++	MOVW	$0x61707865, R0
++	MOVW	R0, ST(0)
++	MOVW	$0x3320646e, R0
++	MOVW	R0, ST(1)
++	MOVW	$0x79622d32, R0
++	MOVW	R0, ST(2)
++	MOVW	$0x6b206574, R0
++	MOVW	R0, ST(3)
++	MOVW	key+24(FP), R1
++	MOVW	0(R1), R0
++	MOVW	R0, ST(4)
++	MOVW	4(R1), R0
++	MOVW	R0, ST(5)
++	MOVW	8(R1), R0
++	MOVW	R0, ST(6)
++	MOVW	12(R1), R0
++	MOVW	R0, ST(7)
++	MOVW	16(R1), R0
++	MOVW	R0, ST(8)
++	MOVW	20(R1), R0
++	MOVW	R0, ST(9)
++	MOVW	24(R1), R0
++	MOVW	R0, ST(10)
++	MOVW	28(R1), R0
++	MOVW	R0, ST(11)
++	MOVW	counter+32(FP), R1
++	MOVW	0(R1), R0
++	MOVW	R0, ST(12)
++	MOVW	nonce+28(FP), R1
++	MOVW	0(R1), R0
++	MOVW	R0, ST(13)
++	MOVW	4(R1), R0
++	MOVW	R0, ST(14)
++	MOVW	8(R1), R0
++	MOVW	R0, ST(15)
++
++block:
++	MOVW	ST(8), R0
++	MOVW	R0, X(8)
++	MOVW	ST(9), R0
++	MOVW	R0, X(9)
++	MOVW	ST(10), R0
++	MOVW	R0, X(10)
++	MOVW	ST(11), R0
++	MOVW	R0, X(11)
++	MOVW	ST(12), R0
++	MOVW	R0, X(12)
++	MOVW	ST(13), R0
++	MOVW	R0, X(13)
++	MOVW	ST(14), R0
++	MOVW	R0, X(14)
++	MOVW	ST(15), R0
++	MOVW	R0, X(15)
++	MOVW	ST(0), R0
++	MOVW	ST(1), R1
++	MOVW	ST(2), R2
++	MOVW	ST(3), R3
++	MOVW	ST(4), R4
++	MOVW	ST(5), R5
++	MOVW	ST(6), R6
++	MOVW	ST(7), R7
++	// Round 1: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4, R0
++	ADD	R5, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8, R4
++	EOR	R12, R5
++	ADD	R4@>20, R0
++	ADD	R5@>20, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>12, R4
++	EOR	R12@>12, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6, R2
++	ADD	R7, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8, R6
++	EOR	R12, R7
++	ADD	R6@>20, R2
++	ADD	R7@>20, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>12, R6
++	EOR	R12@>12, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 2: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>13, R0
++	ADD	R6@>13, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>19, R5
++	EOR	R12@>19, R6
++	ADD	R5@>1, R0
++	ADD	R6@>1, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>31, R5
++	EOR	R12@>31, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>13, R2
++	ADD	R4@>13, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>19, R7
++	EOR	R12@>19, R4
++	ADD	R7@>1, R2
++	ADD	R4@>1, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>31, R7
++	EOR	R12@>31, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 3: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>26, R0
++	ADD	R5@>26, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>6, R4
++	EOR	R12@>6, R5
++	ADD	R4@>14, R0
++	ADD	R5@>14, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>18, R4
++	EOR	R12@>18, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>26, R2
++	ADD	R7@>26, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>6, R6
++	EOR	R12@>6, R7
++	ADD	R6@>14, R2
++	ADD	R7@>14, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>18, R6
++	EOR	R12@>18, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 4: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>7, R0
++	ADD	R6@>7, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>25, R5
++	EOR	R12@>25, R6
++	ADD	R5@>27, R0
++	ADD	R6@>27, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>5, R5
++	EOR	R12@>5, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>7, R2
++	ADD	R4@>7, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>25, R7
++	EOR	R12@>25, R4
++	ADD	R7@>27, R2
++	ADD	R4@>27, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>5, R7
++	EOR	R12@>5, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 5: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>20, R0
++	ADD	R5@>20, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>12, R4
++	EOR	R12@>12, R5
++	ADD	R4@>8, R0
++	ADD	R5@>8, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>24, R4
++	EOR	R12@>24, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>20, R2
++	ADD	R7@>20, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>12, R6
++	EOR	R12@>12, R7
++	ADD	R6@>8, R2
++	ADD	R7@>8, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>24, R6
++	EOR	R12@>24, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 6: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>1, R0
++	ADD	R6@>1, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>31, R5
++	EOR	R12@>31, R6
++	ADD	R5@>21, R0
++	ADD	R6@>21, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>11, R5
++	EOR	R12@>11, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>1, R2
++	ADD	R4@>1, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>31, R7
++	EOR	R12@>31, R4
++	ADD	R7@>21, R2
++	ADD	R4@>21, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>11, R7
++	EOR	R12@>11, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 7: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>14, R0
++	ADD	R5@>14, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>18, R4
++	EOR	R12@>18, R5
++	ADD	R4@>2, R0
++	ADD	R5@>2, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>30, R4
++	EOR	R12@>30, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>14, R2
++	ADD	R7@>14, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>18, R6
++	EOR	R12@>18, R7
++	ADD	R6@>2, R2
++	ADD	R7@>2, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>30, R6
++	EOR	R12@>30, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 8: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>27, R0
++	ADD	R6@>27, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>5, R5
++	EOR	R12@>5, R6
++	ADD	R5@>15, R0
++	ADD	R6@>15, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>17, R5
++	EOR	R12@>17, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>27, R2
++	ADD	R4@>27, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>5, R7
++	EOR	R12@>5, R4
++	ADD	R7@>15, R2
++	ADD	R4@>15, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>17, R7
++	EOR	R12@>17, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 9: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>8, R0
++	ADD	R5@>8, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>24, R4
++	EOR	R12@>24, R5
++	ADD	R4@>28, R0
++	ADD	R5@>28, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>4, R4
++	EOR	R12@>4, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>8, R2
++	ADD	R7@>8, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>24, R6
++	EOR	R12@>24, R7
++	ADD	R6@>28, R2
++	ADD	R7@>28, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>4, R6
++	EOR	R12@>4, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 10: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>21, R0
++	ADD	R6@>21, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>11, R5
++	EOR	R12@>11, R6
++	ADD	R5@>9, R0
++	ADD	R6@>9, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>23, R5
++	EOR	R12@>23, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>21, R2
++	ADD	R4@>21, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>11, R7
++	EOR	R12@>11, R4
++	ADD	R7@>9, R2
++	ADD	R4@>9, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>23, R7
++	EOR	R12@>23, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 11: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>2, R0
++	ADD	R5@>2, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>30, R4
++	EOR	R12@>30, R5
++	ADD	R4@>22, R0
++	ADD	R5@>22, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>10, R4
++	EOR	R12@>10, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>2, R2
++	ADD	R7@>2, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>30, R6
++	EOR	R12@>30, R7
++	ADD	R6@>22, R2
++	ADD	R7@>22, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>10, R6
++	EOR	R12@>10, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 12: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>15, R0
++	ADD	R6@>15, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>17, R5
++	EOR	R12@>17, R6
++	ADD	R5@>3, R0
++	ADD	R6@>3, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>29, R5
++	EOR	R12@>29, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>15, R2
++	ADD	R4@>15, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>17, R7
++	EOR	R12@>17, R4
++	ADD	R7@>3, R2
++	ADD	R4@>3, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>29, R7
++	EOR	R12@>29, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 13: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>28, R0
++	ADD	R5@>28, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>4, R4
++	EOR	R12@>4, R5
++	ADD	R4@>16, R0
++	ADD	R5@>16, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>16, R4
++	EOR	R12@>16, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>28, R2
++	ADD	R7@>28, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>4, R6
++	EOR	R12@>4, R7
++	ADD	R6@>16, R2
++	ADD	R7@>16, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>16, R6
++	EOR	R12@>16, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 14: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>9, R0
++	ADD	R6@>9, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>23, R5
++	EOR	R12@>23, R6
++	ADD	R5@>29, R0
++	ADD	R6@>29, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>3, R5
++	EOR	R12@>3, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>9, R2
++	ADD	R4@>9, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>23, R7
++	EOR	R12@>23, R4
++	ADD	R7@>29, R2
++	ADD	R4@>29, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>3, R7
++	EOR	R12@>3, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 15: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>22, R0
++	ADD	R5@>22, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>10, R4
++	EOR	R12@>10, R5
++	ADD	R4@>10, R0
++	ADD	R5@>10, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>22, R4
++	EOR	R12@>22, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>22, R2
++	ADD	R7@>22, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>10, R6
++	EOR	R12@>10, R7
++	ADD	R6@>10, R2
++	ADD	R7@>10, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>22, R6
++	EOR	R12@>22, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 16: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>3, R0
++	ADD	R6@>3, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>29, R5
++	EOR	R12@>29, R6
++	ADD	R5@>23, R0
++	ADD	R6@>23, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>9, R5
++	EOR	R12@>9, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>3, R2
++	ADD	R4@>3, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>29, R7
++	EOR	R12@>29, R4
++	ADD	R7@>23, R2
++	ADD	R4@>23, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>9, R7
++	EOR	R12@>9, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 17: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>16, R0
++	ADD	R5@>16, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>16, R4
++	EOR	R12@>16, R5
++	ADD	R4@>4, R0
++	ADD	R5@>4, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>28, R4
++	EOR	R12@>28, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>16, R2
++	ADD	R7@>16, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>16, R6
++	EOR	R12@>16, R7
++	ADD	R6@>4, R2
++	ADD	R7@>4, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>28, R6
++	EOR	R12@>28, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 18: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>29, R0
++	ADD	R6@>29, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>3, R5
++	EOR	R12@>3, R6
++	ADD	R5@>17, R0
++	ADD	R6@>17, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>15, R5
++	EOR	R12@>15, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>29, R2
++	ADD	R4@>29, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>3, R7
++	EOR	R12@>3, R4
++	ADD	R7@>17, R2
++	ADD	R4@>17, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>16, R8
++	ADD	R14@>16, R12
++	EOR	R8@>15, R7
++	EOR	R12@>15, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Round 19: columns.
++	MOVW	68(R13), R8
++	MOVW	84(R13), R9
++	MOVW	72(R13), R12
++	MOVW	88(R13), R14
++	ADD	R4@>10, R0
++	ADD	R5@>10, R1
++	EOR	R0@>16, R9
++	EOR	R1@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>22, R4
++	EOR	R12@>22, R5
++	ADD	R4@>30, R0
++	ADD	R5@>30, R1
++	EOR	R0, R9
++	EOR	R1, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>2, R4
++	EOR	R12@>2, R5
++	MOVW	R8, 68(R13)
++	MOVW	R9, 84(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 88(R13)
++	MOVW	76(R13), R8
++	MOVW	92(R13), R9
++	MOVW	80(R13), R12
++	MOVW	96(R13), R14
++	ADD	R6@>10, R2
++	ADD	R7@>10, R3
++	EOR	R2@>16, R9
++	EOR	R3@>16, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>22, R6
++	EOR	R12@>22, R7
++	ADD	R6@>30, R2
++	ADD	R7@>30, R3
++	EOR	R2, R9
++	EOR	R3, R14
++	ADD	R9@>24, R8
++	ADD	R14@>24, R12
++	EOR	R8@>2, R6
++	EOR	R12@>2, R7
++	MOVW	R8, 76(R13)
++	MOVW	R9, 92(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 96(R13)
++	// Round 20: diagonals.
++	MOVW	76(R13), R8
++	MOVW	96(R13), R9
++	MOVW	80(R13), R12
++	MOVW	84(R13), R14
++	ADD	R5@>23, R0
++	ADD	R6@>23, R1
++	EOR	R0@>8, R9
++	EOR	R1@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>9, R5
++	EOR	R12@>9, R6
++	ADD	R5@>11, R0
++	ADD	R6@>11, R1
++	EOR	R0@>24, R9
++	EOR	R1@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>21, R5
++	EOR	R12@>21, R6
++	MOVW	R8, 76(R13)
++	MOVW	R9, 96(R13)
++	MOVW	R12, 80(R13)
++	MOVW	R14, 84(R13)
++	MOVW	68(R13), R8
++	MOVW	88(R13), R9
++	MOVW	72(R13), R12
++	MOVW	92(R13), R14
++	ADD	R7@>23, R2
++	ADD	R4@>23, R3
++	EOR	R2@>8, R9
++	EOR	R3@>8, R14
++	ADD	R9@>8, R8
++	ADD	R14@>8, R12
++	EOR	R8@>9, R7
++	EOR	R12@>9, R4
++	ADD	R7@>11, R2
++	ADD	R4@>11, R3
++	EOR	R2@>24, R9
++	EOR	R3@>24, R14
++	ADD	R9, R8
++	ADD	R14, R12
++	EOR	R8@>21, R7
++	EOR	R12@>21, R4
++	MOVW	R8, 68(R13)
++	MOVW	R9, 88(R13)
++	MOVW	R12, 72(R13)
++	MOVW	R14, 92(R13)
++	// Rows b still carry a rotation of 4.
++	MOVW	R4@>4, R4
++	MOVW	R5@>4, R5
++	MOVW	R6@>4, R6
++	MOVW	R7@>4, R7
++
++	MOVW	104(R13), R9
++	MOVW	100(R13), R12
++	OUT(0, R0)
++	OUT(1, R1)
++	OUT(2, R2)
++	OUT(3, R3)
++	OUT(4, R4)
++	OUT(5, R5)
++	OUT(6, R6)
++	OUT(7, R7)
++	MOVW	X(8), R0
++	OUT(8, R0)
++	MOVW	X(9), R0
++	OUT(9, R0)
++	MOVW	X(10), R0
++	OUT(10, R0)
++	MOVW	X(11), R0
++	OUT(11, R0)
++	MOVW	X(12), R0
++	OUT(12, R0)
++	MOVW	X(13), R0
++	OUT(13, R0)
++	MOVW	X(14), R0
++	OUT(14, R0)
++	MOVW	X(15), R0
++	OUT(15, R0)
++
++	ADD	$64, R9
++	MOVW	R9, 104(R13)
++	ADD	$64, R12
++	MOVW	R12, 100(R13)
++	MOVW	ST(12), R0
++	ADD	$1, R0
++	MOVW	R0, ST(12)
++	MOVW	108(R13), R1
++	SUB.S	$1, R1
++	MOVW	R1, 108(R13)
++	BNE	block
++
++	MOVW	counter+32(FP), R1
++	MOVW	R0, 0(R1)
++	RET
+diff --git a/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_noasm.go b/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_noasm.go
+new file mode 100644
+index 0000000000..352915e8d8
+--- /dev/null
++++ b/package/network/services/amnezia-xray-core/xcrypto/chacha20/chacha_noasm.go
+@@ -0,0 +1,13 @@
++// Copyright 2018 The Go Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++//go:build (!arm && !arm64 && !s390x && !ppc64 && !ppc64le) || !gc || purego
++
++package chacha20
++
++const bufSize = blockSize
++
++func (s *Cipher) xorKeyStreamBlocks(dst, src []byte) {
++	s.xorKeyStreamBlocksGeneric(dst, src)
++}
+diff --git a/package/network/services/amnezia-xray-core/xcrypto/sum_generic.go b/package/network/services/amnezia-xray-core/xcrypto/internal/poly1305/sum_generic.go
+similarity index 100%
+rename from package/network/services/amnezia-xray-core/xcrypto/sum_generic.go
+rename to package/network/services/amnezia-xray-core/xcrypto/internal/poly1305/sum_generic.go
+diff --git a/package/network/services/amnezia-xray-core/xcrypto/update_arm.go b/package/network/services/amnezia-xray-core/xcrypto/internal/poly1305/update_arm.go
+similarity index 100%
+rename from package/network/services/amnezia-xray-core/xcrypto/update_arm.go
+rename to package/network/services/amnezia-xray-core/xcrypto/internal/poly1305/update_arm.go
+diff --git a/package/network/services/amnezia-xray-core/xcrypto/update_other.go b/package/network/services/amnezia-xray-core/xcrypto/internal/poly1305/update_other.go
+similarity index 100%
+rename from package/network/services/amnezia-xray-core/xcrypto/update_other.go
+rename to package/network/services/amnezia-xray-core/xcrypto/internal/poly1305/update_other.go
+-- 
+2.47.3
+

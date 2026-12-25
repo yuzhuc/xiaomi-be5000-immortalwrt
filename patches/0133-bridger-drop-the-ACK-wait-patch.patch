@@ -1,0 +1,127 @@
+From 9f965860721c2b2e0e72b96f979e6578723a4d1e Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 22 Nov 2026 09:47:40 +0000
+Subject: [PATCH 133/162] bridger: drop the ACK wait patch
+
+With bridger 2026-09-18 the netlink error callback returns NL_STOP, so the
+ACK wait loop of this patch never ends after the first netlink error:
+bridger hangs, stops answering ubus and offloads nothing. Bridged Wi-Fi
+to Ethernet traffic then goes through the CPU, ~500 Mbit/s with one
+core at 100% on the BE5000 as an access point.
+
+Upstream bridger already propagates netlink errors. Without the patch
+the same test reaches 1846/1648 Mbit/s with the CPU almost idle and the
+flows bound in the PPE.
+---
+ .../100-propagate-netlink-errors.patch        | 99 -------------------
+ 1 file changed, 99 deletions(-)
+ delete mode 100644 package/network/services/bridger/patches/100-propagate-netlink-errors.patch
+
+diff --git a/package/network/services/bridger/patches/100-propagate-netlink-errors.patch b/package/network/services/bridger/patches/100-propagate-netlink-errors.patch
+deleted file mode 100644
+index 0de7a81a0e..0000000000
+--- a/package/network/services/bridger/patches/100-propagate-netlink-errors.patch
++++ /dev/null
+@@ -1,99 +0,0 @@
+-From: Iscle <albertiscle9@gmail.com>
+-Subject: [PATCH] bridger: wait for command acknowledgements
+-
+-A filter query can return its data before the acknowledgement. Keep
+-receiving until the ACK arrives so the next command does not consume a
+-stale response.
+-
+-Signed-off-by: Iscle <albertiscle9@gmail.com>
+----
+---- a/nl.c
+-+++ b/nl.c
+-@@ -30,6 +30,33 @@
+- static bool ignore_errors;
+- static bool recv_idle;
+- 
+-+static int
+-+bridger_nl_ack_cb(struct nl_msg *msg, void *arg)
+-+{
+-+	bool *done = arg;
+-+
+-+	*done = true;
+-+	return NL_STOP;
+-+}
+-+
+-+static int
+-+bridger_nl_wait_for_ack(struct nl_sock *sock)
+-+{
+-+	struct nl_cb *cb = nl_cb_clone(nl_socket_get_cb(sock));
+-+	bool done = false;
+-+	int ret = 0;
+-+
+-+	if (!cb)
+-+		return -NLE_NOMEM;
+-+
+-+	nl_cb_set(cb, NL_CB_ACK, NL_CB_CUSTOM, bridger_nl_ack_cb, &done);
+-+	while (!done && !ret)
+-+		ret = nl_recvmsgs(sock, cb);
+-+	nl_cb_put(cb);
+-+
+-+	return ret;
+-+}
+-+
+- static int offload_handle_cmp(const void *k1, const void *k2, void *ptr)
+- {
+- 	uint32_t v1 = (uint32_t)(uintptr_t)k1;
+-@@ -669,7 +696,7 @@
+- 	nl_send_auto_complete(cmd_sock, msg);
+- 	nlmsg_free(msg);
+- 	ignore_errors = true;
+--	nl_wait_for_ack(cmd_sock);
+-+	bridger_nl_wait_for_ack(cmd_sock);
+- 	ignore_errors = false;
+- }
+- 
+-@@ -718,7 +745,7 @@
+- 	nl_send_auto_complete(cmd_sock, msg);
+- 	nlmsg_free(msg);
+- 	ignore_errors = true;
+--	nl_wait_for_ack(cmd_sock);
+-+	bridger_nl_wait_for_ack(cmd_sock);
+- 	ignore_errors = false;
+- }
+- 
+-@@ -871,7 +898,7 @@
+- 	nl_send_auto_complete(cmd_sock, msg);
+- 	nlmsg_free(msg);
+- 
+--	return nl_wait_for_ack(cmd_sock);
+-+	return bridger_nl_wait_for_ack(cmd_sock);
+- }
+- 
+- int bridger_nl_flow_offload_add(struct bridger_flow *flow)
+-@@ -941,7 +968,7 @@
+- 	nlmsg_append(msg, &tcmsg, sizeof(tcmsg), NLMSG_ALIGNTO);
+- 	nl_send_auto_complete(cmd_sock, msg);
+- 	nlmsg_free(msg);
+--	nl_wait_for_ack(cmd_sock);
+-+	bridger_nl_wait_for_ack(cmd_sock);
+- }
+- 
+- void bridger_nl_flow_offload_del(struct bridger_flow *flow)
+-@@ -963,7 +990,7 @@
+- 	nlmsg_free(msg);
+- 
+- 	ignore_errors = true;
+--	nl_wait_for_ack(cmd_sock);
+-+	bridger_nl_wait_for_ack(cmd_sock);
+- 	ignore_errors = false;
+- 
+- 	flow->offload_packets = 0;
+-@@ -1016,7 +1043,7 @@
+- 
+- 	f->updated = true;
+- 
+--	ret = nl_wait_for_ack(cmd_sock);
+-+	ret = bridger_nl_wait_for_ack(cmd_sock);
+- 	if (ret)
+- 		D("Failed to refresh fdb entry %s vid=%d @%s ret=%d\n",
+- 		  format_macaddr(f->key.addr), f->key.vlan, f->dev->ifname, ret);
+-- 
+2.47.3
+

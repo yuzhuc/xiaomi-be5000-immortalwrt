@@ -1,0 +1,55 @@
+From 7872e8db7ebf06744e1bff7e533462d6d84a5d36 Mon Sep 17 00:00:00 2001
+From: Iscle <albertiscle9@gmail.com>
+Date: Fri, 25 Sep 2026 05:46:05 +0200
+Subject: [PATCH 014/162] uboot-airoha: fix MTD environment lookup failure
+ cleanup
+
+When the environment MTD device cannot be found, setup_mtd_device()
+leaves the output pointer untouched. Free the environment buffer without
+calling put_mtd_device() on that uninitialized pointer. This keeps NAND
+probe failures recoverable at the U-Boot prompt.
+
+Signed-off-by: Iscle <albertiscle9@gmail.com>
+---
+ ...-mtd-fix-device-lookup-error-cleanup.patch | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+ create mode 100644 package/boot/uboot-airoha/patches/905-env-mtd-fix-device-lookup-error-cleanup.patch
+
+diff --git a/package/boot/uboot-airoha/patches/905-env-mtd-fix-device-lookup-error-cleanup.patch b/package/boot/uboot-airoha/patches/905-env-mtd-fix-device-lookup-error-cleanup.patch
+new file mode 100644
+index 0000000000..8fdd8bff63
+--- /dev/null
++++ b/package/boot/uboot-airoha/patches/905-env-mtd-fix-device-lookup-error-cleanup.patch
+@@ -0,0 +1,29 @@
++From: Iscle <albertiscle9@gmail.com>
++Subject: [PATCH] env: mtd: do not release a device after lookup failure
++
++setup_mtd_device() leaves its output pointer untouched on error. Skip
++put_mtd_device() when lookup fails and only release the allocated buffer.
++Otherwise a missing environment device passes an uninitialized pointer
++to the MTD core and can trigger a BUG during boot.
++
++Signed-off-by: Iscle <albertiscle9@gmail.com>
++---
++--- a/env/mtd.c
+++++ b/env/mtd.c
++@@ -157,7 +157,7 @@
++ 
++ 	ret = setup_mtd_device(&mtd_env);
++ 	if (ret)
++-		goto out;
+++		goto free_buf;
++ 
++ 	sect_size = mtd_env->erasesize;
++ 
++@@ -192,6 +192,7 @@
++ out:
++ 	put_mtd_device(mtd_env);
++ 
+++free_buf:
++ 	free(buf);
++ 
++ 	return ret;
+-- 
+2.47.3
+

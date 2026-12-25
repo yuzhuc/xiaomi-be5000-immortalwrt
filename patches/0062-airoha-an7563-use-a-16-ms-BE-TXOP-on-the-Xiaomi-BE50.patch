@@ -1,0 +1,52 @@
+From ae0b793f9e1fb94a36cb87d006af0585c3d68e11 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 14:28:12 +0000
+Subject: [PATCH 062/162] airoha: an7563: use a 16 ms BE TXOP on the Xiaomi
+ BE5000 5 GHz radio
+
+hostapd sets tx_queue_data2_burst=2.0 on every 5 GHz radio. The MT7992
+firmware fits a PPDU and its BlockAck into that TXOP, so A-MPDUs to a
+2x2 160 MHz HE client stopped at about 46 MPDUs and the AP spent the
+rest of the airtime contending for the channel. With 16 ms it sends
+full-length PPDUs back to back. Download to a MacBook (8 TCP streams)
+went from about 1770 to about 1945 Mbit/s; upload is unchanged, and
+the loaded RTT rose from about 7.5 to about 17 ms.
+
+Add the option on first boot, and keep any burst value already set.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../uci-defaults/11_xiaomi-be5000-wifi-txop   | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/11_xiaomi-be5000-wifi-txop
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/11_xiaomi-be5000-wifi-txop b/target/linux/airoha/an7563/base-files/etc/uci-defaults/11_xiaomi-be5000-wifi-txop
+new file mode 100644
+index 0000000000..045403295c
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/11_xiaomi-be5000-wifi-txop
+@@ -0,0 +1,21 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++# hostapd gives every 5 GHz radio a 2 ms BE TXOP (tx_queue_data2_burst=2.0),
++# and the MT7992 firmware then caps an A-MPDU at about 46 MPDUs. A 16 ms
++# TXOP lets it send full-length PPDUs back to back: about 10% more
++# download throughput to a 2x2 160 MHz client.
++
++. /lib/functions.sh
++
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++
++[ -s /etc/config/wireless ] || /sbin/wifi config
++
++for radio in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
++	[ "$(uci -q get wireless.$radio.band)" = 5g ] || continue
++	uci -q get wireless.$radio.hostapd_options | grep -q tx_queue_data2_burst && continue
++	uci add_list wireless.$radio.hostapd_options=tx_queue_data2_burst=16.0
++done
++uci commit wireless
++
++exit 0
+-- 
+2.47.3
+

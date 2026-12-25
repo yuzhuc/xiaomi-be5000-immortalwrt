@@ -1,0 +1,1178 @@
+From 7206a10ce302435bdf1bda6b1b641a264b73eb3b Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Mon, 23 Nov 2026 00:28:12 +0000
+Subject: [PATCH 134/162] an7552-npu-firmware: reorder received frames before
+ replay validation
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The MT7992 RRO marks received frames (repeat, behind its window, flushed)
+but hands them to the completion ring in air order. A client sending one
+TID to several destination addresses transmits interleaved sequence
+ranges, and MediaTek clients also interleave the A-MSDU subframes of
+three or four MPDUs and deliver a middle subframe after the last one.
+Validating in arrival order rejected those frames as replays: an MT7986
+client uploading UDP to two destinations lost 6-13%, with about 40000
+replay rejections per 15 s run.
+
+Core 0 now reorders before the replay checks. Frames in sequence with
+nothing held go straight on: a single MSDU, or the subframes of one
+A-MSDU once the previous one is closed. Otherwise the completion
+descriptor waits in a 1536-entry pool at 0x84298000 (512 sequence
+numbers for each of 8 sessions). Each sequence number collects its
+subframes sorted first, middle..., last and is complete with a single
+MSDU or with its first and last subframe; complete MPDUs leave in
+sequence order, whole. A gap or an incomplete MPDU at the head is given
+up after 20 ms; a frame far ahead or a full pool flushes what is held.
+Held frames are not validated yet, so the replay check stays strict.
+
+Most clients send in sequence and need none of this, and the per-frame
+work cost an Apple client about a fifth of its upload. A session
+therefore starts only after the replay check rejected 8 frames the RRO
+did not mark within 50 ms, for the station and TID of the last one, and
+ends after a second with every frame in sequence. With no session a
+frame costs one load.
+
+The A-MSDU replay marker stays after the last subframe, marked closed:
+a middle subframe delivered after the last one still matches its MPDU,
+a second last subframe does not, and a rejected first subframe clears
+the marker so a replayed MPDU cannot pass its other subframes.
+
+Xiaomi BE5000, MT7986 client (Flint 2) uploading UDP 4x40 Mbit/s to two
+destinations at once: loss 6-13% -> 0.04-0.64% (the rest is the
+receiver's socket buffer), replay rejections ~40000 -> 18-21 per run.
+A MacBook (Apple Wi-Fi 7) never starts a session and keeps the upload
+of the previous firmware. Host tests pass.
+
+Based on the analysis and the reorder pool by Paulo José Rolim Braga
+Filho (paulojjj) in issue #11 of pabragin/xiaomi-be5000-openwrt.
+---
+ package/firmware/an7552-npu-firmware/Makefile |   4 +-
+ .../firmware/an7552-npu-firmware/src/Makefile |   2 +-
+ .../an7552-npu-firmware/src/README.md         |  17 +
+ .../firmware/an7552-npu-firmware/src/main.c   |   2 +-
+ .../an7552-npu-firmware/src/protocol.h        |   9 +
+ .../an7552-npu-firmware/src/reorder.c.inc     | 650 ++++++++++++++++++
+ .../an7552-npu-firmware/src/rx-security.c.inc |  18 +-
+ .../an7552-npu-firmware/src/tests/pn.c        |  10 +
+ .../an7552-npu-firmware/src/tests/ppe-cache.c |   1 +
+ .../src/tests/rx-ownership.c                  |   1 +
+ .../an7552-npu-firmware/src/tests/up-pipe.c   |   1 +
+ .../an7552-npu-firmware/src/tests/up-split.c  |   1 +
+ .../an7552-npu-firmware/src/upsplit.c.inc     | 166 +++--
+ 13 files changed, 820 insertions(+), 62 deletions(-)
+ create mode 100644 package/firmware/an7552-npu-firmware/src/reorder.c.inc
+
+diff --git a/package/firmware/an7552-npu-firmware/Makefile b/package/firmware/an7552-npu-firmware/Makefile
+index 95e7633d6a..2c0d69e3be 100644
+--- a/package/firmware/an7552-npu-firmware/Makefile
++++ b/package/firmware/an7552-npu-firmware/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=an7552-npu-firmware
+ PKG_VERSION:=1
+-PKG_RELEASE:=4
++PKG_RELEASE:=5
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=COPYING
+ PKG_BUILD_DEPENDS:=riscv32-elf-gcc/host
+@@ -20,7 +20,7 @@ endef
+ 
+ define Package/an7552-npu-firmware/description
+  Firmware for the two RISC-V network processor cores in the AN7552/AN7563.
+- Implements MT7992 transmit, receive reordering, replay protection and
++ Implements MT7992 transmit, block-ack receive reordering, replay protection and
+  hardware PPE forwarding. Built from source with a bare-metal RISC-V compiler.
+ endef
+ 
+diff --git a/package/firmware/an7552-npu-firmware/src/Makefile b/package/firmware/an7552-npu-firmware/src/Makefile
+index 60091f513f..c03b5d7b33 100644
+--- a/package/firmware/an7552-npu-firmware/src/Makefile
++++ b/package/firmware/an7552-npu-firmware/src/Makefile
+@@ -26,7 +26,7 @@ all: build/an7552.bin
+ build:
+ 	mkdir -p $@
+ 
+-build/%.o: %.c protocol.h firmware-abi.h native-tx.c.inc station.c.inc tdma.c.inc tx-pool.c.inc txfree.c.inc rro.c.inc ppe.c.inc upsplit.c.inc pn.c.inc pn-cache.h rx-security.c.inc rx-parse.h pkt-view.h prof.h | build
++build/%.o: %.c protocol.h firmware-abi.h native-tx.c.inc station.c.inc tdma.c.inc tx-pool.c.inc txfree.c.inc rro.c.inc ppe.c.inc upsplit.c.inc pn.c.inc pn-cache.h rx-security.c.inc rx-parse.h pkt-view.h prof.h reorder.c.inc | build
+ 	$(CC) $(CFLAGS) -c $< -o $@
+ 
+ build/start.o: start.S firmware-abi.h | build
+diff --git a/package/firmware/an7552-npu-firmware/src/README.md b/package/firmware/an7552-npu-firmware/src/README.md
+index a9e7bd602b..cd22198893 100644
+--- a/package/firmware/an7552-npu-firmware/src/README.md
++++ b/package/firmware/an7552-npu-firmware/src/README.md
+@@ -78,6 +78,23 @@ per-station, per-TID counters; a snapshot command revokes the old entry while
+ exporting its counters for radio recovery. Counter errors must not fall back
+ to stale host state.
+ 
++The MT7992 RRO marks receive frames (repeat, behind its window, flushed) but
++delivers them in air order. A client sending one TID to several destination
++addresses transmits interleaved sequence ranges, and MediaTek clients also
++interleave the A-MSDU subframes of several MPDUs. Core 0 therefore reorders
++before the replay checks (`reorder.c.inc`) for a station and TID whose frames
++the replay check rejected 8 times within 50 ms, until a second passes with
++every frame in sequence; other traffic takes the direct path. Frames in
++sequence go straight on; otherwise the completion descriptor waits in a
++1536-entry pool (0x84298000..0x8429ffff, a 512-sequence window for each of
++8 sessions) until
++its MPDU is complete (single MSDU, or first and last subframe) and next in
++sequence, the window moves or 20 ms pass. Subframes leave sorted first,
++middle..., last. The A-MSDU replay marker stays after the last subframe, so a
++middle subframe delivered after the last one still matches its MPDU; a
++second last subframe or a replayed MPDU does not. An RRO stop drops the pool
++with the record queue. Counters are at NPU control words 0x7a0..0x7df.
++
+ Transmit key counters belong to the radio hardware. The MT7992 driver,
+ not this firmware, saves and restores those counters across radio recovery.
+ 
+diff --git a/package/firmware/an7552-npu-firmware/src/main.c b/package/firmware/an7552-npu-firmware/src/main.c
+index 53ae77b014..f0cba236f8 100644
+--- a/package/firmware/an7552-npu-firmware/src/main.c
++++ b/package/firmware/an7552-npu-firmware/src/main.c
+@@ -85,7 +85,7 @@ __attribute__((noinline, noreturn)) static void core0_loop(volatile uint32_t *st
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_STRIDE);
+ 	uint32_t heartbeat = 0;
+ 	struct tx_band download[2] = { { 0 } };
+-	struct up_front upload = { 0 };
++	struct up_front upload = { .reorder_stale = 1 };
+ 
+ 	PROF_DECLARE(prof, 0);
+ 	for (;;) {
+diff --git a/package/firmware/an7552-npu-firmware/src/protocol.h b/package/firmware/an7552-npu-firmware/src/protocol.h
+index 15a4a96b2f..f0fe5a3237 100644
+--- a/package/firmware/an7552-npu-firmware/src/protocol.h
++++ b/package/firmware/an7552-npu-firmware/src/protocol.h
+@@ -38,6 +38,10 @@
+ #define AN7552_FORWARD_CONTROL 0x300U
+ #define AN7552_FORWARD_WORK_HOST 0x84280000U
+ #define AN7552_FORWARD_WORK_NPU 0x44280000U
++/* Firmware-private receive reorder pool, after the forwarding work area. */
++#define AN7552_REORDER_HOST 0x84298000U
++#define AN7552_REORDER_NPU 0x44298000U
++#define AN7552_REORDER_SIZE 0x8000U
+ #define AN7552_NATIVE_CONTROL 0x200U
+ #define AN7552_NATIVE_RING_HOST 0x84240000U
+ #define AN7552_NATIVE_RING_COUNT 2048U
+@@ -56,4 +60,9 @@
+ #define AN7552_DIRECT_TOKENS (AN7552_TDMA_COUNT * AN7552_TDMA_BANDS)
+ #define AN7552_TDMA_BUFFER_SIZE 2048U
+ 
++#if AN7552_FORWARD_WORK_HOST + AN7552_DIRECT_TOKENS * 16 > AN7552_REORDER_HOST || \
++	AN7552_REORDER_HOST + AN7552_REORDER_SIZE > AN7552_STATION_HOST
++#error "Receive reorder pool overlaps the forwarding work area or station state"
++#endif
++
+ #endif
+diff --git a/package/firmware/an7552-npu-firmware/src/reorder.c.inc b/package/firmware/an7552-npu-firmware/src/reorder.c.inc
+new file mode 100644
+index 0000000000..e8c211ad35
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/reorder.c.inc
+@@ -0,0 +1,650 @@
++/* SPDX-License-Identifier: MIT */
++/* Block-ack receive reordering on core 0, before replay validation.
++ *
++ * The MT7992 RRO marks frames (repeat, behind its window, flushed) but hands
++ * them to the RX completion ring in air order. A client sending one TID to
++ * several destination addresses transmits interleaved sequence ranges, and
++ * some clients (MediaTek) also interleave the A-MSDU subframes of three or
++ * four MPDUs and deliver a middle subframe after the last one. Validating in
++ * arrival order rejects those frames as replays.
++ *
++ * Most clients send in sequence, so reordering starts for a station and TID
++ * only after RO_TRIGGER replay rejections within RO_TRIGGER_WINDOW, and
++ * stops after RO_QUIET without a frame out of sequence. Without a session a
++ * frame costs one load here.
++ *
++ * In sequence and with nothing held, a frame goes straight on: a single
++ * MSDU, or the subframes of one A-MSDU once the previous A-MSDU is closed by
++ * its last subframe. Otherwise core 0 keeps the descriptor in a pool (the RX
++ * buffer stays in receive state 1, owned by the firmware). Each sequence
++ * number collects its subframes sorted first, middle..., last; it is complete
++ * with a single MSDU or with both its first and last subframe. Complete
++ * MPDUs leave in sequence order, whole, when the head reaches them; a gap or
++ * an incomplete MPDU at the head is given up after a timeout, and a frame
++ * far ahead of the window or a full pool flushes what is held.
++ * Held frames are not validated yet: they behave like frames still queued in
++ * the radio ring, so station and key changes need no special handling.
++ * Replay validation stays strict and still decides about every frame.
++ * At an RRO stop the pool is dropped together with the record queue; Linux
++ * re-initialises every buffer in receive state 1 before the next start.
++ *
++ * Based on the analysis and the reorder pool of Paulo José Rolim Braga Filho
++ * (paulojjj), issue #11 of pabragin/xiaomi-be5000-openwrt.
++ */
++#define RO_SESSIONS 8U
++#ifndef RO_WINDOW
++#define RO_WINDOW 512U		/* sequence numbers per session */
++#endif
++#ifndef RO_POOL
++#define RO_POOL 1536U		/* held descriptors, all sessions */
++#endif
++/* NPU core cycles (mcycle, ~686 MHz on the AN7563). */
++#ifndef RO_TIMEOUT
++#define RO_TIMEOUT 13720000U	/* gap timeout, about 20 ms */
++#endif
++/* Subframes of an open A-MSDU follow within microseconds. */
++#define RO_OPEN_TIMEOUT 686000U	/* an open A-MSDU closes after about 1 ms */
++#define RO_IDLE 68600000U	/* sequence restart after about 100 ms idle */
++#define RO_TRIGGER 8U		/* replay rejections that start a session */
++#define RO_TRIGGER_WINDOW 34300000U	/* ... within about 50 ms */
++#define RO_QUIET 686000000U	/* a session ends after about 1 s in order */
++#define RO_STATE_SRAM 0x3e901820U
++#define RO_SN_MASK 4095U
++/* DRAM (uncached): pool entries, then per-session slot lists. */
++#define RO_POOL_NPU AN7552_REORDER_NPU
++#define RO_SLOT_NPU (AN7552_REORDER_NPU + RO_POOL * 16)
++
++struct ro_desc {
++	uint32_t d0, d1, d2, d3;
++	uint32_t split;		/* part of a multi-buffer MPDU: never reordered */
++	uint32_t cont;		/* continues the previous buffer's MPDU */
++	uint32_t accept;	/* in sequence despite an RRO repeat/old mark */
++};
++
++struct ro_session {
++	uint16_t key;		/* wcid << 4 | tid */
++	uint16_t head;		/* next sequence number to pass on */
++	uint16_t flush_end;	/* flushing: pass on everything before this SN */
++	uint16_t held;		/* occupied sequence numbers */
++	uint8_t in_use, ready, flushing, open;	/* open: an A-MSDU passed
++						 * straight on, last subframe
++						 * not seen yet */
++	uint8_t fresh, pad[3];	/* fresh: the next frame sets the head */
++	uint32_t since;		/* cycle count when the head started waiting */
++	uint32_t open_since;	/* cycle count when the open A-MSDU began */
++	uint32_t used;
++	uint32_t cookie;	/* replay entry word 1 when the session started */
++	uint32_t seen;		/* cycle count of the last frame */
++	uint32_t unordered;	/* cycle count of the last frame held */
++	uint32_t map[RO_WINDOW / 32]; /* occupied slots */
++};
++
++struct ro_state {
++	uint32_t free_count, deferred, stamp;
++	uint32_t busy;		/* sessions that hold frames or are ready */
++	uint32_t active;	/* sessions in use */
++	uint32_t rejects, reject_since;	/* replay rejections, trigger window */
++	uint32_t last;		/* session of the previous frame */
++	uint32_t now;		/* cycle count read for the current frame */
++	struct ro_desc pending;
++	uint16_t free_stack[RO_POOL];
++	struct ro_session s[RO_SESSIONS];
++};
++
++_Static_assert(RO_STATE_SRAM >= RX_STATE_SRAM + AN7552_RX_BUFFER_COUNT + 8,
++	       "reorder state follows the receive states");
++_Static_assert(RO_STATE_SRAM + sizeof(struct ro_state) <= 0x3e902800U,
++	       "reorder state fits below the record queue");
++_Static_assert(RO_POOL * 16 + RO_SESSIONS * RO_WINDOW * 2 <=
++		       AN7552_REORDER_SIZE,
++	       "reorder pool fits its reservation");
++_Static_assert(RO_POOL < 32767 && RO_WINDOW <= 2048 && !(RO_WINDOW % 32),
++	       "reorder limits");
++
++/* Statistics, NPU control words 0x7a0..0x7df (unused by Linux). */
++#define RO_STAT ((volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE + 0x7a0))
++enum {
++	RO_ST_HELD, RO_ST_START, RO_ST_TIMEOUT, RO_ST_OLD, RO_ST_JUMP,
++	RO_ST_POOL_FULL, RO_ST_NO_SESSION, RO_ST_DUP, RO_ST_REPEAT,
++	RO_ST_OLDPKT, RO_ST_PEAK, RO_ST_PARTIAL, RO_ST_RESYNC,
++	RO_ST_FILLED, RO_ST_STOP, RO_ST_RESET
++};
++
++static inline struct ro_state *ro(void)
++{
++	return (struct ro_state *)(uintptr_t)RO_STATE_SRAM;
++}
++
++/* Keep the busy mask in step with a session's held count and ready flag:
++ * the receive path skips the reorder work while it is zero.
++ */
++static inline void ro_mark(struct ro_session *s)
++{
++	struct ro_state *r = ro();
++	uint32_t bit = 1U << (s - r->s);
++
++	if (s->ready || s->held)
++		r->busy |= bit;
++	else
++		r->busy &= ~bit;
++}
++
++#ifdef __riscv
++static inline uint32_t ro_now(void)
++{
++	uint32_t now;
++
++	__asm__ volatile("csrr %0, mcycle" : "=r"(now));
++	return now;
++}
++#else
++/* Host tests: a clock that moves 1 ms per reading. */
++static uint32_t ro_test_clock;
++static inline uint32_t ro_now(void)
++{
++	return ro_test_clock += 686000U;
++}
++#endif
++
++/* Entry words: d1, d2, d3, next entry + 1 | A-MSDU position << 16 |
++ * accept << 24.
++ */
++static inline volatile uint32_t *ro_entry(uint32_t entry)
++{
++	return (volatile uint32_t *)(uintptr_t)(RO_POOL_NPU + entry * 16);
++}
++
++static inline volatile uint16_t *ro_slot(struct ro_session *s, uint32_t sn)
++{
++	uint32_t index = s - ro()->s;
++
++	return (volatile uint16_t *)(uintptr_t)RO_SLOT_NPU +
++	       index * RO_WINDOW + sn % RO_WINDOW;
++}
++
++static inline uint32_t ro_occupied(struct ro_session *s, uint32_t sn)
++{
++	uint32_t pos = sn % RO_WINDOW;
++
++	return (s->map[pos / 32] >> (pos % 32)) & 1;
++}
++
++static void ro_reset(void)
++{
++	struct ro_state *r = ro();
++
++	for (uint32_t i = 0; i < RO_POOL; i++)
++		r->free_stack[i] = i;
++	r->free_count = RO_POOL;
++	r->deferred = 0;
++	r->stamp = 0;
++	r->busy = 0;
++	r->active = 0;
++	r->rejects = 0;
++	r->last = 0;
++	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
++		struct ro_session *s = &r->s[i];
++
++		s->in_use = s->ready = s->flushing = s->open = s->fresh = 0;
++		s->held = 0;
++		for (uint32_t j = 0; j < RO_WINDOW / 32; j++)
++			s->map[j] = 0;
++	}
++	RO_STAT[RO_ST_RESET]++;
++}
++
++static inline uint32_t ro_marked(const struct ro_desc *d)
++{
++	uint32_t reason = (d->d2 >> 12) & 15;
++
++	return reason == 1 || reason == 2;
++}
++
++/* The host drops frames the RRO marked repeat (1) or old (2). A marked
++ * frame that is in sequence here is validated like any other; its mark is
++ * cleared only if the replay check then accepts it.
++ */
++static inline void ro_accept(struct ro_desc *d)
++{
++	d->accept = ro_marked(d);
++}
++
++/* Reorder key of a single-buffer, translated, unicast QoS data MPDU. */
++static int ro_classify(struct pkt_view *view, const struct ro_desc *d,
++		       uint32_t *key, uint32_t *sn, uint32_t *agg)
++{
++	uint32_t w0, w1, w2, fc, seq, tid;
++
++	if (d->split || view->length < 64)
++		return 0;
++	w0 = pv_get32(view, 0);
++	w1 = pv_get32(view, 4);
++	w2 = pv_get32(view, 8);
++	if ((w0 >> 27) != 2 || (w0 & 65535) != view->length ||
++	    !(w1 & (1U << 16)) || !(w1 & (1U << 19)) ||
++	    (w1 & (7U << 23)) || ((w1 >> 27) & 3) >= 2 ||
++	    (w1 & 4095) >= AN7552_STATION_COUNT || !(w2 & (1U << 7)) ||
++	    (w2 & (1U << 27)))
++		return 0;
++	fc = pv_get32(view, 32) & 65535;
++	seq = pv_get32(view, 40);
++	tid = (seq >> 16) & 15;
++	if ((fc & 0x8c) != 0x88 || (fc & 0x0400) || (seq & 15) || tid >= 8)
++		return 0;
++	*key = (w1 & 4095) << 4 | tid;
++	*sn = (seq & 65535) >> 4;
++	*agg = pv_get32(view, 16) & 3;
++	return 1;
++}
++
++static struct ro_session *ro_lookup(uint32_t key)
++{
++	struct ro_state *r = ro();
++
++	for (uint32_t i = 0, j = r->last; i < RO_SESSIONS;
++	     i++, j = (j + 1) % RO_SESSIONS) {
++		struct ro_session *s = &r->s[j];
++
++		if ((r->active >> j) & 1 && s->key == key)
++			return s;
++	}
++	return 0;
++}
++
++/* The session of a frame, if reordering runs for its station and TID. */
++static struct ro_session *ro_session(uint32_t key, uint32_t sn)
++{
++	struct ro_state *r = ro();
++	struct ro_session *s = ro_lookup(key);
++	uint32_t j, delta, now;
++
++	if (!s)
++		return 0;
++	j = s - r->s;
++	now = ro_now();
++	r->now = now;
++	/* Usually the same session as the previous frame. */
++	if (j != r->last) {
++		r->last = j;
++		s->used = ++r->stamp;
++	}
++	delta = (sn - s->head) & RO_SN_MASK;
++	/* A new key or a long pause can restart the sequence. The replay
++	 * entry (uncached DDR) is read only for a frame outside the window: a
++	 * new key restarts the numbers.
++	 */
++	if (s->fresh ||
++	    (!s->held && !s->ready &&
++	     (now - s->seen > RO_IDLE ||
++	      (delta >= RO_WINDOW && delta != RO_SN_MASK &&
++	       s->cookie != pn_entry(key >> 4)[1])))) {
++		if (!s->fresh)
++			RO_STAT[RO_ST_RESYNC]++;
++		s->fresh = 0;
++		s->head = sn;
++		s->open = 0;
++		s->cookie = pn_entry(key >> 4)[1];
++	}
++	s->seen = now;
++	return s;
++}
++
++/* Start reordering for a station and TID; the next frame sets the head. */
++static void ro_start(uint32_t key, uint32_t now)
++{
++	struct ro_state *r = ro();
++	struct ro_session *s, *victim = 0;
++
++	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
++		s = &r->s[i];
++		if (!s->in_use) {
++			victim = s;
++			break;
++		}
++		if (s->held || s->ready)
++			continue;
++		if (!victim || (int32_t)(s->used - victim->used) < 0)
++			victim = s;
++	}
++	if (!victim)
++		return;
++	victim->in_use = 1;
++	victim->key = key;
++	victim->held = 0;
++	victim->ready = victim->flushing = victim->open = 0;
++	victim->fresh = 1;
++	victim->used = ++r->stamp;
++	victim->seen = victim->unordered = now;
++	r->active |= 1U << (victim - r->s);
++	RO_STAT[RO_ST_START]++;
++}
++
++/* The replay check rejected a frame the RRO did not mark: after
++ * RO_TRIGGER of them in a short time, reorder that station and TID.
++ */
++static void ro_rejected(struct pkt_view *view, const struct ro_desc *d)
++{
++	struct ro_state *r = ro();
++	uint32_t key, sn, agg, now;
++
++	if (d->cont || ro_marked(d) || !ro_classify(view, d, &key, &sn, &agg) ||
++	    ro_lookup(key))
++		return;
++	now = ro_now();
++	if (!r->rejects || now - r->reject_since > RO_TRIGGER_WINDOW) {
++		r->rejects = 0;
++		r->reject_since = now;
++	}
++	if (++r->rejects >= RO_TRIGGER) {
++		r->rejects = 0;
++		ro_start(key, now);
++	}
++}
++
++/* Slot word: first pool entry + 1 (bits 0..14), MPDU complete (bit 15). An
++ * MPDU is complete once its last A-MSDU subframe (or its only MSDU) is held.
++ */
++#define RO_COMPLETE 0x8000U
++#define RO_ENTRY_MASK 0x7fffU
++
++/* Pass on everything held before end, complete or not, skipping gaps. */
++static void ro_flush(struct ro_session *s, uint32_t end)
++{
++	s->flush_end = end & RO_SN_MASK;
++	s->flushing = 1;
++	s->ready = 1;
++	ro_mark(s);
++}
++
++static inline uint32_t ro_in_flush(struct ro_session *s)
++{
++	return s->flushing &&
++	       ((s->flush_end - s->head) & RO_SN_MASK) - 1U < 2047U;
++}
++
++static uint32_t ro_first_held(struct ro_session *s)
++{
++	for (uint32_t n = 0; n < RO_WINDOW;) {
++		uint32_t pos = (s->head + n) % RO_WINDOW;
++		uint32_t bits = s->map[pos / 32] >> (pos % 32);
++
++		if (bits) {
++			while (!(bits & 1)) {
++				bits >>= 1;
++				n++;
++			}
++			return (s->head + n) & RO_SN_MASK;
++		}
++		n += 32 - pos % 32;
++	}
++	return s->head;
++}
++
++static inline uint32_t ro_head_complete(struct ro_session *s)
++{
++	return ro_occupied(s, s->head) && (*ro_slot(s, s->head) & RO_COMPLETE);
++}
++
++static void ro_tick(void)
++{
++	struct ro_state *r = ro();
++	uint32_t now;
++
++	if (!r->active)
++		return;
++	now = ro_now();
++
++	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
++		struct ro_session *s = &r->s[i];
++
++		if (!s->in_use)
++			continue;
++		if (!s->held && !s->ready && now - s->unordered > RO_QUIET) {
++			/* In sequence for a while: back to the direct path. */
++			s->in_use = 0;
++			r->active &= ~(1U << i);
++			RO_STAT[RO_ST_STOP]++;
++			continue;
++		}
++		if (s->held && !s->ready && now - s->since > RO_TIMEOUT) {
++			/* Give up on the oldest gap or incomplete MPDU only. */
++			ro_flush(s, ro_first_held(s) + 1);
++			RO_STAT[RO_ST_TIMEOUT]++;
++		}
++	}
++}
++
++/* Next held descriptor that may go on now, if any. The subframes of one
++ * MPDU leave one after another: nothing of the same session in between.
++ */
++static int ro_release(struct ro_desc *out)
++{
++	struct ro_state *r = ro();
++
++	if (!r->busy)
++		return 0;
++
++	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
++		struct ro_session *s = &r->s[i];
++
++		if (!s->ready)
++			continue;
++		for (uint32_t step = 0; step <= RO_WINDOW; step++) {
++			uint32_t flush = ro_in_flush(s);
++
++			if (ro_occupied(s, s->head)) {
++				volatile uint16_t *slot = ro_slot(s, s->head);
++				uint32_t v = *slot, entry, meta, next;
++				volatile uint32_t *e;
++
++				if (!(v & RO_COMPLETE) && !flush)
++					break;
++				if (!(v & RO_COMPLETE))
++					RO_STAT[RO_ST_PARTIAL]++;
++				entry = (v & RO_ENTRY_MASK) - 1;
++				e = ro_entry(entry);
++				out->d1 = e[0];
++				out->d2 = e[1];
++				out->d3 = e[2];
++				meta = e[3];
++				out->d0 = AN7552_RX_BUFFER_HOST +
++					  ((out->d2 >> 16) - AN7552_RX_TOKEN_BASE) * 2048;
++				out->split = 0;
++				out->cont = 0;
++				out->accept = (meta >> 24) & 1;
++				next = meta & 65535;
++				r->free_stack[r->free_count++] = entry;
++				if (next) {
++					*slot = (v & RO_COMPLETE) | next;
++				} else {
++					uint32_t pos = s->head % RO_WINDOW;
++
++					*slot = 0;
++					s->map[pos / 32] &= ~(1U << (pos % 32));
++					s->held--;
++					ro_mark(s);
++					s->head = (s->head + 1) & RO_SN_MASK;
++				}
++				return 1;
++			}
++			if (flush) {
++				s->head = s->held ? (s->head + 1) & RO_SN_MASK :
++						    s->flush_end;
++				continue;
++			}
++			break;
++		}
++		s->flushing = 0;
++		s->ready = 0;
++		ro_mark(s);
++		if (s->held)
++			s->since = ro_now();
++	}
++	return 0;
++}
++
++#define RO_EMIT 0
++#define RO_HOLD 1
++#define RO_DEFER 2
++
++/* Position of an A-MSDU subframe: first (3) or single (0), middle (2),
++ * last (1).
++ */
++static inline uint32_t ro_rank(uint32_t agg)
++{
++	return agg == 2 ? 1 : agg == 1 ? 2 : 0;
++}
++
++static int ro_hold(struct ro_session *s, struct ro_desc *d,
++		   uint32_t sn, uint32_t agg)
++{
++	struct ro_state *r = ro();
++	volatile uint16_t *slot = ro_slot(s, sn);
++	uint32_t pos = sn % RO_WINDOW, occupied = ro_occupied(s, sn), entry;
++
++	if (!r->free_count) {
++		/* Free the oldest gap of every session that holds frames. */
++		RO_STAT[RO_ST_POOL_FULL]++;
++		for (uint32_t i = 0; i < RO_SESSIONS; i++)
++			if (r->s[i].held)
++				ro_flush(&r->s[i], ro_first_held(&r->s[i]) + 1);
++		r->pending = *d;
++		r->deferred = 1;
++		return RO_DEFER;
++	}
++	ro_accept(d);
++	s->unordered = r->now;
++	entry = r->free_stack[--r->free_count];
++	{
++		volatile uint32_t *e = ro_entry(entry);
++
++		e[0] = d->d1;
++		e[1] = d->d2;
++		e[2] = d->d3;
++		e[3] = d->accept << 24 | agg << 16;
++	}
++	if (!occupied) {
++		*slot = entry + 1;
++		s->map[pos / 32] |= 1U << (pos % 32);
++		if (!s->held++)
++			s->since = ro_now();
++		ro_mark(s);
++	} else {
++		uint32_t first = (*slot & RO_ENTRY_MASK) - 1, rank = ro_rank(agg),
++			 prev, next;
++
++		/* A second MPDU with this sequence number (a retry, or a stale
++		 * buffer the RRO marked old) joins the first one: replay
++		 * validation accepts at most one copy of each subframe.
++		 */
++		if ((*slot & RO_COMPLETE) && (agg == 0 || agg == 3))
++			RO_STAT[RO_ST_DUP]++;
++		/* The radio can deliver the subframes of one A-MSDU out of
++		 * order. Replay validation needs first, middle..., last: keep
++		 * the chain sorted by position, arrival order within a rank.
++		 */
++		if (ro_rank(ro_entry(first)[3] >> 16 & 255) > rank) {
++			ro_entry(entry)[3] |= first + 1;
++			*slot = (*slot & RO_COMPLETE) | (entry + 1);
++		} else {
++			prev = first;
++			while ((next = ro_entry(prev)[3] & 65535) &&
++			       ro_rank(ro_entry(next - 1)[3] >> 16 & 255) <= rank)
++				prev = next - 1;
++			ro_entry(entry)[3] |= next;
++			ro_entry(prev)[3] = (ro_entry(prev)[3] & ~65535U) |
++					    (entry + 1);
++		}
++	}
++	/* Complete: a single MSDU, or both the first and the last subframe. */
++	{
++		uint32_t at = (*slot & RO_ENTRY_MASK), seen = 0;
++
++		while (at) {
++			seen |= 1U << (ro_entry(at - 1)[3] >> 16 & 3);
++			at = ro_entry(at - 1)[3] & 65535;
++		}
++		if ((seen & 1) || (seen & 0xa) == 0xa)
++			*slot |= RO_COMPLETE;
++	}
++	if (sn == s->head && (*slot & RO_COMPLETE)) {
++		s->ready = 1;
++		ro_mark(s);
++	}
++	RO_STAT[RO_ST_HELD]++;
++	if (RO_POOL - r->free_count > RO_STAT[RO_ST_PEAK])
++		RO_STAT[RO_ST_PEAK] = RO_POOL - r->free_count;
++	return RO_HOLD;
++}
++
++/* Decide what to do with a descriptor just taken from the ring. */
++static int ro_admit(struct pkt_view *view, struct ro_desc *d)
++{
++	struct ro_state *r = ro();
++	struct ro_session *s;
++	uint32_t key, sn, agg, delta;
++
++	if (!r->active || !ro_classify(view, d, &key, &sn, &agg))
++		return RO_EMIT;
++	s = ro_session(key, sn);
++	if (!s)
++		return RO_EMIT;
++	if (ro_marked(d))
++		RO_STAT[(d->d2 >> 12 & 15) == 1 ? RO_ST_REPEAT : RO_ST_OLDPKT]++;
++	delta = (sn - s->head) & RO_SN_MASK;
++	if (s->open && r->now - s->open_since > RO_OPEN_TIMEOUT)
++		s->open = 0;
++	/* The rest of an A-MSDU that went straight on follows it. */
++	if (s->open && delta == RO_SN_MASK && (agg == 2 || agg == 1)) {
++		if (agg == 1)
++			s->open = 0;
++		return RO_EMIT;
++	}
++	if (delta >= 2048) {
++		/* Already passed on: late frame, replay validation decides. */
++		RO_STAT[RO_ST_OLD]++;
++		return RO_EMIT;
++	}
++	if (delta >= RO_WINDOW) {
++		if (ro_marked(d)) {
++			/* The RRO also releases long-stale buffers marked old:
++			 * they must never move the window.
++			 */
++			RO_STAT[RO_ST_OLD]++;
++			return RO_EMIT;
++		}
++		/* Far ahead: pass on everything held, restart the window. */
++		RO_STAT[RO_ST_JUMP]++;
++		if (s->held) {
++			ro_flush(s, sn);
++			r->pending = *d;
++			r->deferred = 1;
++			return RO_DEFER;
++		}
++		s->head = sn;
++		delta = 0;
++	}
++	/* In sequence with nothing held: a single MSDU, or the first subframe
++	 * of an A-MSDU once the previous one is closed, goes straight on.
++	 * Interleaved A-MSDUs take the pool.
++	 */
++	if (!delta && !s->held && !s->ready && agg == 3 && !s->open) {
++		ro_accept(d);
++		s->head = (sn + 1) & RO_SN_MASK;
++		s->open = 1;
++		s->open_since = r->now;
++		return RO_EMIT;
++	}
++	if (!delta && agg == 0 && !ro_occupied(s, sn) && !s->open) {
++		if (s->held)
++			RO_STAT[RO_ST_FILLED]++;
++		ro_accept(d);
++		s->head = (sn + 1) & RO_SN_MASK;
++		if (ro_head_complete(s)) {
++			s->ready = 1;
++			ro_mark(s);
++		}
++		return RO_EMIT;
++	}
++	return ro_hold(s, d, sn, agg);
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+index 29c61ff84e..7c142e5a3e 100644
+--- a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+@@ -73,13 +73,22 @@ __attribute__((noinline)) static uint32_t native_rx_security_view(struct pkt_vie
+ 		}
+ 	}
+ 	if (aggregate && aggregate != 3) {
+-		result = (EG(40 + tid) == (0x10000 | (seq >> 4)) &&
++		uint32_t marker = EG(40 + tid);
++
++		/* The marker stays after the last subframe, marked closed: the
++		 * radio can deliver a middle subframe after the last one. Same
++		 * sequence number and PN as the MPDU accepted last, so it
++		 * belongs to it. A closed MPDU takes no second last subframe;
++		 * the next MPDU or single MSDU replaces the marker.
++		 */
++		result = ((marker & ~0x20000U) == (0x10000 | (seq >> 4)) &&
++			  !(aggregate == 1 && (marker & 0x20000)) &&
+ 			  EG(4 + tid * 2) == low &&
+ 			  EG(5 + tid * 2) == high) ?
+ 				 1 :
+ 				 0;
+-		if (aggregate == 1)
+-			ES(40 + tid, 0);
++		if (aggregate == 1 && result)
++			ES(40 + tid, marker | 0x20000);
+ 	} else {
+ 		if (pc) {
+ 			/* pn_compare() on the cached entry; key word checked above. */
+@@ -101,6 +110,9 @@ __attribute__((noinline)) static uint32_t native_rx_security_view(struct pkt_vie
+ 		}
+ 		if (aggregate == 3 && result == 1)
+ 			ES(40 + tid, 0x10000 | (seq >> 4));
++		else if (aggregate == 3)
++			/* A replayed MPDU: none of its subframes may follow. */
++			ES(40 + tid, 0);
+ 	}
+ 	*cookie = EG(1);
+ 	return (wcid << 4) | (result == 1 ? 1 : 2);
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/pn.c b/package/firmware/an7552-npu-firmware/src/tests/pn.c
+index 1c01e678ea..b1b50f816f 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/pn.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/pn.c
+@@ -135,6 +135,16 @@ int main(void)
+ 	packet[16] = 1;
+ 	assert(native_rx_security(packet, 128, &cookie) == 0x31);
+ 	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	/* A middle subframe after the last one still belongs to the MPDU. */
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[16] = 1;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	/* A replayed MPDU closes the door for its subframes. */
++	packet[16] = 3;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
+ 	packet[16] = 0;
+ 	put32(packet + 48, 3);
+ 	packet[6] |= 0x20;
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c b/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c
+index 34fd6d4c3c..84a955f6ce 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c
+@@ -97,6 +97,7 @@ int main(void)
+ 	(void)native_ppe_submit;
+ 	map(AN7552_NPU_BASE, 4096);
+ 	map(0x3e900000, 0x3000);
++	map(0x44298000, 0x8000);	/* receive reorder pool */
+ 	map(0x442f0000, 0x10000);
+ 	map(0x1fb50000, 4096);
+ 	ppe()[0] = 2;
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c b/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
+index 8daa6e8c80..098a4a66ba 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
+@@ -63,6 +63,7 @@ int main(void)
+ 	map(0x3e900000, 0x3000);	/* local SRAM: PPE index cache, records */
+ 	map(0x44010000, 0xf0000);
+ 	map(0x441b0000, 0x30000);
++	map(0x44298000, 0x8000);	/* receive reorder pool */
+ 	map(0x442c0000, 0x40000);
+ 	map(0x44e00000, 0xc00000);
+ 	map(0x49000000, 0x30000);
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c b/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c
+index 985095de16..eb6d9ce25b 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c
+@@ -116,6 +116,7 @@ static const struct {
+ 	{ 0x3e900000, 0x3000 },		/* local SRAM: PPE cache, records */
+ 	{ 0x44110000, 0xa0000 },
+ 	{ 0x441b0000, 0x30000 },
++	{ 0x44298000, 0x8000 },		/* receive reorder pool */
+ 	{ 0x442a0000, 0x10000 },
+ 	{ 0x442c0000, 0x40000 },
+ 	{ 0x44e00000, 0x40000 },
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/up-split.c b/package/firmware/an7552-npu-firmware/src/tests/up-split.c
+index d07999c00a..537f521279 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/up-split.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/up-split.c
+@@ -825,6 +825,7 @@ int main(void)
+ 	map(0x3e900000, 0x3000);
+ 	map(0x44110000, 0xa0000);
+ 	map(0x441b0000, 0x30000);
++	map(0x44298000, 0x8000);	/* receive reorder pool */
+ 	map(0x442a0000, 0x10000);
+ 	map(0x442c0000, 0x40000);
+ 	map(0x44e00000, 0xc00000);
+diff --git a/package/firmware/an7552-npu-firmware/src/upsplit.c.inc b/package/firmware/an7552-npu-firmware/src/upsplit.c.inc
+index 79dd8e1b19..e75778c5d3 100644
+--- a/package/firmware/an7552-npu-firmware/src/upsplit.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/upsplit.c.inc
+@@ -89,6 +89,8 @@
+  */
+ #define UP_ENTRIES 64U
+ #define UP_WORDS 8U
++#include "reorder.c.inc"
++
+ #define UP_RING 0x3e902800U
+ #define UP_CTRL (AN7552_NPU_BASE + 0x480U)
+ #define UP_MAGIC 0x75520a51U
+@@ -187,6 +189,7 @@ __attribute__((unused)) static void up_init(uint32_t core)
+ struct up_front {
+ 	uint32_t head;		/* own copy of US_HEAD */
+ 	uint32_t halted;	/* an error record is out; wait for a stop */
++	uint32_t reorder_stale;	/* reorder pool must be dropped before use */
+ };
+ 
+ struct up_front_batch {
+@@ -200,54 +203,82 @@ __attribute__((unused)) static void up_pn_service(void)
+ 	pn_service_run(&up_ctrl()[US_EPOCH]);
+ }
+ 
+-static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
++/* Take the next completion descriptor off the ring. */
++static int up_front_fetch(struct up_front_batch *b, struct ro_desc *d)
+ {
+-	volatile uint32_t *q =
+-		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+ 	volatile uint32_t *descriptor;
+-	struct rx_metadata parsed;
+-	struct pkt_view view;
+-	uint32_t d0, d1, d2, d3, length, token, reason, security, parsed_result,
+-		cookie = 0, class = 0, mac_low = 0, mac_high = 0;
++	uint32_t length, token;
+ 
+-	parsed.wcid = parsed.band = parsed.bss = 0;
+-	parsed.offset = parsed.length = 0;
+ 	descriptor = rx_words(AN7552_RX_COMPLETE_HOST + b->index * 16);
+-	d3 = descriptor[3];
+-	if ((d3 >> 28) != b->phase)
++	d->d3 = descriptor[3];
++	if ((d->d3 >> 28) != b->phase)
+ 		return UP_EMPTY;
+ 	barrier();
+-	d0 = descriptor[0];
+-	d1 = descriptor[1];
+-	d2 = descriptor[2];
+-	length = (d1 >> 16) & 16383;
+-	token = (d2 >> 16) - AN7552_RX_TOKEN_BASE;
+-	reason = (d2 >> 12) & 15;
++	d->d0 = descriptor[0];
++	d->d1 = descriptor[1];
++	d->d2 = descriptor[2];
++	length = (d->d1 >> 16) & 16383;
++	token = (d->d2 >> 16) - AN7552_RX_TOKEN_BASE;
+ 	/* The buffer state check is core 1's (it owns the states). */
+ 	if (token >= AN7552_RX_BUFFER_COUNT || length > 2048 ||
+-	    d0 != AN7552_RX_BUFFER_HOST + token * 2048) {
+-		SPLIT_ST(&rec[UR_D1], d1);
+-		SPLIT_ST(&rec[UR_D2], d2);
+-		SPLIT_ST(&rec[UR_CLASS], UR_ERROR);
++	    d->d0 != AN7552_RX_BUFFER_HOST + token * 2048)
+ 		return UP_ERROR_RECORD;
+-	}
+-	/* Header words are read through the cached alias without invalidating
+-	 * the cache first. The free list is a FIFO of AN7552_RX_BUFFER_COUNT
+-	 * (6144) tokens, so a released buffer is reused only after every other
+-	 * buffer has been; by then its old lines have long been evicted.
+-	 */
+-	pv_init(&view, RX_HEADER_ALIAS(d0), length);
+ 	/* A buffer after a non-final one continues the previous MPDU. */
+-	if (b->chain)
+-		reason = 1;
+-	security = (reason == 1 || reason == 2) ?
++	d->cont = b->chain;
++	d->split = b->chain || !(d->d1 & (1U << 30));
++	d->accept = 0;
++	/* Data1 bit 30 marks the last buffer of an MPDU. */
++	b->chain = !(d->d1 & (1U << 30));
++	b->index++;
++	if (b->index == AN7552_RX_RING_COUNT) {
++		b->index = 0;
++		b->phase = (b->phase + 1) & 15;
++	}
++	b->done++;
++	return UP_DONE;
++}
++
++/* Header words are read through the cached alias without invalidating the
++ * cache first. The free list is a FIFO of AN7552_RX_BUFFER_COUNT (6144)
++ * tokens, so a released buffer is reused only after every other buffer has
++ * been; by then its old lines have long been evicted.
++ */
++static void up_front_view(struct pkt_view *view, const struct ro_desc *d)
++{
++	pv_init(view, RX_HEADER_ALIAS(d->d0), (d->d1 >> 16) & 16383);
++}
++
++/* Validate and classify one frame, in delivery order, into a record. */
++static void up_front_one(struct up_front_batch *b, volatile uint32_t *rec,
++			 const struct ro_desc *d, struct pkt_view *view)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
++	struct rx_metadata parsed;
++	uint32_t d1 = d->d1, d2 = d->d2, length = (d1 >> 16) & 16383, reason,
++		 security, parsed_result, cookie = 0, class = 0, mac_low = 0,
++		 mac_high = 0;
++
++	parsed.wcid = parsed.band = parsed.bss = 0;
++	parsed.offset = parsed.length = 0;
++	reason = d->cont ? 1 : (d2 >> 12) & 15;
++	security = (reason == 1 || reason == 2) && !d->accept ?
+ 			   0 :
+-			   native_rx_security_view(&view, length, &cookie,
++			   native_rx_security_view(view, length, &cookie,
+ 						   &b->pn);
++	/* A marked frame the reorder accepted keeps its mark (and the host
++	 * drops it) unless the replay check accepted it here.
++	 */
++	if (d->accept && (security & 15) == 1) {
++		d2 &= ~(15U << 12);
++		reason = 0;
++	}
+ 	b->secure += ((security & 15) == 1);
+-	if ((security & 15) == 2)
++	if ((security & 15) == 2) {
+ 		q[24]++;
+-	parsed_result = rx_parse_view(&view, length, reason, &parsed);
++		ro_rejected(view, d);
++	}
++	parsed_result = rx_parse_view(view, length, reason, &parsed);
+ 	if ((security & 15) == 1 && parsed_result != RX_PARSE_OK)
+ 		(*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE + 0x780 +
+ 						   parsed_result * 4))++;
+@@ -261,28 +292,19 @@ static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
+ 
+ 		class = parsed.length | (parsed.offset << 16) |
+ 			(parsed.band << 24);
+-		mac_low = pv_get32(&view, source);
+-		mac_high = pv_byte(&view, source + 4) |
+-			   (pv_byte(&view, source + 5) << 8) |
++		mac_low = pv_get32(view, source);
++		mac_high = pv_byte(view, source + 4) |
++			   (pv_byte(view, source + 5) << 8) |
+ 			   (b->epoch << 16);
+ 	}
+ 	SPLIT_ST(&rec[UR_D1], d1);
+ 	SPLIT_ST(&rec[UR_D2], d2);
+-	SPLIT_ST(&rec[UR_D3], d3);
++	SPLIT_ST(&rec[UR_D3], d->d3);
+ 	SPLIT_ST(&rec[UR_SECURITY], security);
+ 	SPLIT_ST(&rec[UR_COOKIE], cookie);
+ 	SPLIT_ST(&rec[UR_MAC_LOW], mac_low);
+ 	SPLIT_ST(&rec[UR_MAC_HIGH], mac_high);
+ 	SPLIT_ST(&rec[UR_CLASS], class);
+-	/* Data1 bit 30 marks the last buffer of an MPDU. */
+-	b->chain = !(d1 & (1U << 30));
+-	b->index++;
+-	if (b->index == AN7552_RX_RING_COUNT) {
+-		b->index = 0;
+-		b->phase = (b->phase + 1) & 15;
+-	}
+-	b->done++;
+-	return UP_DONE;
+ }
+ 
+ /* Core 0, once per loop iteration, at most UP_FRONT_BUDGET frames. Never
+@@ -303,6 +325,8 @@ __attribute__((unused, noinline)) static void native_up_front(struct up_front *f
+ 			barrier();
+ 			SPLIT_ST(&s[US_ACTIVE], 0);
+ 		}
++		/* An RRO stop drops held frames with the queued records. */
++		f->reorder_stale = 1;
+ 		return;
+ 	}
+ 	if (!SPLIT_LD(&s[US_ACTIVE])) {
+@@ -316,6 +340,10 @@ __attribute__((unused, noinline)) static void native_up_front(struct up_front *f
+ 		f->head = SPLIT_LD(&s[US_HEAD]);
+ 		f->halted = 0;
+ 	}
++	if (f->reorder_stale) {
++		ro_reset();
++		f->reorder_stale = 0;
++	}
+ 	if (f->halted || q[6] || !q[4])
+ 		return;
+ 	head = published = f->head;
+@@ -336,15 +364,43 @@ __attribute__((unused, noinline)) static void native_up_front(struct up_front *f
+ 	b.epoch = s[US_EPOCH];
+ 	b.secure = 0;
+ 	b.done = 0;
+-	for (uint32_t n = 0; n < room; n++) {
+-		result = up_front_one(&b, up_slot(head));
+-		if (result == UP_EMPTY)
+-			break;
+-		head++;
+-		if (result == UP_ERROR_RECORD) {
+-			f->halted = 1;
+-			break;
++	ro_tick();
++	/* Held frames take no record: bound the descriptors per call too. */
++	for (uint32_t n = 0, guard = 0; n < room && guard < 4 * UP_FRONT_BUDGET;
++	     guard++) {
++		struct ro_desc d;
++		struct pkt_view view;
++		struct ro_state *r = ro();
++
++		/* Never put a held frame between the buffers of one MPDU. */
++		if (!b.chain && ro_release(&d)) {
++			up_front_view(&view, &d);
++		} else {
++			if (!b.chain && r->deferred) {
++				d = r->pending;
++				r->deferred = 0;
++			} else {
++				result = up_front_fetch(&b, &d);
++				if (result == UP_EMPTY)
++					break;
++				if (result == UP_ERROR_RECORD) {
++					volatile uint32_t *rec = up_slot(head);
++
++					SPLIT_ST(&rec[UR_D1], d.d1);
++					SPLIT_ST(&rec[UR_D2], d.d2);
++					SPLIT_ST(&rec[UR_CLASS], UR_ERROR);
++					head++;
++					f->halted = 1;
++					break;
++				}
++			}
++			up_front_view(&view, &d);
++			if (ro_admit(&view, &d) != RO_EMIT)
++				continue;
+ 		}
++		up_front_one(&b, up_slot(head), &d, &view);
++		head++;
++		n++;
+ 		if (head - published >= UP_PUBLISH) {
+ 			/* The records are visible before the head covering them. */
+ 			barrier();
+-- 
+2.47.3
+

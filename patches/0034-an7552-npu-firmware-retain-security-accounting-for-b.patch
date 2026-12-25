@@ -1,0 +1,95 @@
+From b4cb797eba40bc674ef174157876cb0e9412e783 Mon Sep 17 00:00:00 2001
+From: Iscle <albertiscle9@gmail.com>
+Date: Thu, 15 Oct 2026 11:52:39 +0200
+Subject: [PATCH 034/162] an7552-npu-firmware: retain security accounting for
+ blocked RX batches
+
+A packet can pass security validation without completing delivery. Flush
+its security count independently of the completed-descriptor count, then
+clear the batch-local delta so repeated flushes cannot count it twice.
+
+Add regressions for host-ring and PPE-input backpressure across multiple
+receive calls. Verify that the secure count is published while blocked
+and remains exactly one after retry and eventual delivery. The accounting
+regression fails before this change; all six host tests pass after it.
+---
+ .../an7552-npu-firmware/src/rro.c.inc         |  7 +++--
+ .../an7552-npu-firmware/src/tests/rx-batch.c  | 30 ++++++++++++++++++-
+ 2 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/package/firmware/an7552-npu-firmware/src/rro.c.inc b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+index a5e4417532..5cd27feb1e 100644
+--- a/package/firmware/an7552-npu-firmware/src/rro.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+@@ -182,6 +182,11 @@ static void native_rro_flush(struct rro_batch *b)
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+ 
+ 	native_ppe_flush(b);
++	/* Validation can succeed even when this batch cannot deliver a frame. */
++	if (b->secure) {
++		q[23] += b->secure;
++		b->secure = 0;
++	}
+ 	if (!b->done)
+ 		return;
+ 	barrier();
+@@ -190,9 +195,7 @@ static void native_rro_flush(struct rro_batch *b)
+ 	q[16] = b->index;
+ 	q[17] = b->phase;
+ 	q[7] += b->done;
+-	q[23] += b->secure;
+ 	b->done = 0;
+-	b->secure = 0;
+ }
+ 
+ #define RRO_EMPTY 0
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-batch.c b/package/firmware/an7552-npu-firmware/src/tests/rx-batch.c
+index 82f802748c..f1b0eb14ee 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/rx-batch.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/rx-batch.c
+@@ -209,6 +209,32 @@ static void test_ordering(int delayed, int host_full)
+ 	assert_ordered_delivery();
+ }
+ 
++static void test_security_accounting(int ppe_full)
++{
++	reset();
++	packet(0, !ppe_full);
++	if (ppe_full)
++		rx_words(0x842f0000)[1] = 0;
++	else
++		data_control()[5] = 0;
++	native_rro_receive();
++	assert(!control()[7] && !control()[2]);
++	assert(control()[23] == 1);
++	native_rro_receive();
++	assert(!control()[7] && control()[23] == 1);
++	/* Complete the cached packet without losing or doubling its count. */
++	rx_words(0x842f0000)[1] = 0x80000000;
++	data_control()[5] = AN7552_RX_RING_COUNT - 2;
++	native_rro_receive();
++	ppe_ready = 1;
++	native_ppe_service();
++	assert(control()[7] == 1 && control()[2] == 1);
++	assert(control()[23] == 1 && !control()[24] && !control()[6]);
++	assert((rx_words(0x842f9000)[0] & 15) == 1);
++	native_rro_receive();
++	assert(control()[23] == 1);
++}
++
+ int main(void)
+ {
+ 	for (unsigned int i = 0; i < sizeof(regions) / sizeof(regions[0]); i++) {
+@@ -223,6 +249,8 @@ int main(void)
+ 	test_ordering(0, 0);
+ 	test_ordering(1, 0);
+ 	test_ordering(0, 1);
+-	puts("PASS: RX batch revocation, PPE ordering, delayed completion and host backpressure");
++	test_security_accounting(0);
++	test_security_accounting(1);
++	puts("PASS: RX batch revocation, ordering, backpressure and security accounting");
+ 	return 0;
+ }
+-- 
+2.47.3
+

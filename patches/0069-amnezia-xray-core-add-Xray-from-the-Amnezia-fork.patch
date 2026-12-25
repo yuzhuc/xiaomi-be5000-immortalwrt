@@ -1,0 +1,330 @@
+From b10a76991598f6a5d05269dd5858ba811af49a3c Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 18:03:02 +0000
+Subject: [PATCH 069/162] amnezia-xray-core: add Xray from the Amnezia fork
+
+The Xray servers Amnezia deploys use the amnezia-xray-core fork, whose
+xhttp transport has padding and placement options upstream Xray lacks
+(xPaddingHeader, seqPlacement, sessionIDKey, uplinkHTTPMethod, ...).
+Upstream Xray ignores them, so the TLS handshake succeeds and the
+server answers 400.
+
+Package the fork with the xray-core init script and config, and mark it
+as providing and conflicting with xray-core.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../services/amnezia-xray-core/Makefile       |  64 ++++++++
+ .../files/config.json.example                 | 144 ++++++++++++++++++
+ .../amnezia-xray-core/files/xray.conf         |  11 ++
+ .../amnezia-xray-core/files/xray.init         |  58 +++++++
+ 4 files changed, 277 insertions(+)
+ create mode 100644 package/network/services/amnezia-xray-core/Makefile
+ create mode 100644 package/network/services/amnezia-xray-core/files/config.json.example
+ create mode 100644 package/network/services/amnezia-xray-core/files/xray.conf
+ create mode 100755 package/network/services/amnezia-xray-core/files/xray.init
+
+diff --git a/package/network/services/amnezia-xray-core/Makefile b/package/network/services/amnezia-xray-core/Makefile
+new file mode 100644
+index 0000000000..48da362410
+--- /dev/null
++++ b/package/network/services/amnezia-xray-core/Makefile
+@@ -0,0 +1,64 @@
++include $(TOPDIR)/rules.mk
++
++PKG_NAME:=amnezia-xray-core
++PKG_VERSION:=26.7.28
++PKG_RELEASE:=1
++
++PKG_SOURCE_PROTO:=git
++PKG_SOURCE_URL:=https://github.com/amnezia-vpn/amnezia-xray-core.git
++PKG_SOURCE_DATE:=2026-09-24
++PKG_SOURCE_VERSION:=77e5d55a796bafe17c1b5f2a9d9c590fd2a9f5f3
++PKG_MIRROR_HASH:=skip
++
++PKG_LICENSE:=MPL-2.0
++PKG_LICENSE_FILES:=LICENSE
++
++PKG_BUILD_DEPENDS:=golang/host
++PKG_BUILD_PARALLEL:=1
++PKG_BUILD_FLAGS:=no-mips16
++
++GO_PKG:=github.com/xtls/xray-core
++GO_PKG_BUILD_PKG:=github.com/xtls/xray-core/main
++GO_PKG_LDFLAGS_X:= \
++	$(GO_PKG)/core.build=OpenWrt \
++	$(GO_PKG)/core.version=$(PKG_VERSION)
++
++include $(INCLUDE_DIR)/package.mk
++include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
++
++define Package/amnezia-xray-core
++  TITLE:=Xray with the Amnezia server extensions
++  SECTION:=net
++  CATEGORY:=Network
++  URL:=https://github.com/amnezia-vpn/amnezia-xray-core
++  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle
++  PROVIDES:=xray-core
++  CONFLICTS:=xray-core
++endef
++
++define Package/amnezia-xray-core/description
++  Xray built from the Amnezia fork, which adds the xhttp padding and
++  placement options its servers use (xPaddingHeader, seqPlacement,
++  sessionIDKey, uplinkHTTPMethod and others).
++endef
++
++define Package/amnezia-xray-core/conffiles
++/etc/xray/
++/etc/config/xray
++endef
++
++define Package/amnezia-xray-core/install
++	$(call GoPackage/Package/Install/Bin,$(PKG_INSTALL_DIR))
++	$(INSTALL_DIR) $(1)/usr/bin/
++	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/main $(1)/usr/bin/xray
++
++	$(INSTALL_DIR) $(1)/etc/xray/
++	$(INSTALL_DATA) ./files/config.json.example $(1)/etc/xray/
++
++	$(INSTALL_DIR) $(1)/etc/config/
++	$(INSTALL_CONF) ./files/xray.conf $(1)/etc/config/xray
++	$(INSTALL_DIR) $(1)/etc/init.d/
++	$(INSTALL_BIN) ./files/xray.init $(1)/etc/init.d/xray
++endef
++
++$(eval $(call BuildPackage,amnezia-xray-core))
+diff --git a/package/network/services/amnezia-xray-core/files/config.json.example b/package/network/services/amnezia-xray-core/files/config.json.example
+new file mode 100644
+index 0000000000..710bb1bec2
+--- /dev/null
++++ b/package/network/services/amnezia-xray-core/files/config.json.example
+@@ -0,0 +1,144 @@
++// Config file of Xray. This file follows standard JSON format, with comments support.
++// Uncomment entries below to satisfy your needs. Also read our manual for more detail at
++// https://xtls.github.io/en/config/
++{
++  "log": {
++    // By default, Xray writes access log to stdout.
++    // "access": "/path/to/access/log/file",
++
++    // By default, Xray write error log to stdout.
++    // "error": "/path/to/error/log/file",
++
++    // Log level, one of "debug", "info", "warning", "error", "none"
++    "loglevel": "warning"
++  },
++  // List of inbound proxy configurations.
++  "inbounds": [{
++    // Port to listen on. You may need root access if the value is less than 1024.
++    "port": 1080,
++
++    // IP address to listen on. Change to "0.0.0.0" to listen on all network interfaces.
++    "listen": "127.0.0.1",
++
++    // Tag of the inbound proxy. May be used for routing.
++    "tag": "socks-inbound",
++
++    // Protocol name of inbound proxy.
++    "protocol": "socks",
++
++    // Settings of the protocol. Varies based on protocol.
++    "settings": {
++      "auth": "noauth",
++      "udp": false,
++      "ip": "127.0.0.1"
++    },
++
++    // Enable sniffing on TCP connection.
++    "sniffing": {
++      "enabled": true,
++      // Target domain will be overriden to the one carried by the connection, if the connection is HTTP or HTTPS.
++      "destOverride": ["http", "tls"]
++    }
++  }],
++  // List of outbound proxy configurations.
++  "outbounds": [{
++    // Protocol name of the outbound proxy.
++    "protocol": "freedom",
++
++    // Settings of the protocol. Varies based on protocol.
++    "settings": {},
++
++    // Tag of the outbound. May be used for routing.
++    "tag": "direct"
++  },{
++    "protocol": "blackhole",
++    "settings": {},
++    "tag": "blocked"
++  }],
++
++  // Transport is for global transport settings. If you have multiple transports with same settings
++  // (say mKCP), you may put it here, instead of in each individual inbound/outbounds.
++  //"transport": {},
++
++  // Routing controls how traffic from inbounds are sent to outbounds.
++  "routing": {
++    "domainStrategy": "IPOnDemand",
++    "rules":[
++      {
++        // Blocks access to private IPs. Remove this if you want to access your router.
++        "type": "field",
++        "ip": ["geoip:private"],
++        "outboundTag": "blocked"
++      },
++      {
++        // Blocks major ads.
++        "type": "field",
++        "domain": ["geosite:category-ads"],
++        "outboundTag": "blocked"
++      }
++    ]
++  },
++
++  // Dns settings for domain resolution.
++  "dns": {
++    // Static hosts, similar to hosts file.
++    "hosts": {
++      // Match v2ray.com to another domain on CloudFlare. This domain will be used when querying IPs for v2ray.com.
++      "domain:v2ray.com": "www.vicemc.net",
++
++      // The following settings help to eliminate DNS poisoning in mainland China.
++      // It is safe to comment these out if this is not the case for you.
++      "domain:github.io": "pages.github.com",
++      "domain:wikipedia.org": "www.wikimedia.org",
++      "domain:shadowsocks.org": "electronicsrealm.com"
++    },
++    "servers": [
++      "1.1.1.1",
++      {
++        "address": "114.114.114.114",
++        "port": 53,
++        // List of domains that use this DNS first.
++        "domains": [
++          "geosite:cn"
++        ]
++      },
++      "8.8.8.8",
++      "localhost"
++    ]
++  },
++
++  // Policy controls some internal behavior of how Xray handles connections.
++  // It may be on connection level by user levels in 'levels', or global settings in 'system.'
++  "policy": {
++    // Connection policys by user levels
++    "levels": {
++      "0": {
++        "uplinkOnly": 0,
++        "downlinkOnly": 0
++      }
++    },
++    "system": {
++      "statsInboundUplink": false,
++      "statsInboundDownlink": false,
++      "statsOutboundUplink": false,
++      "statsOutboundDownlink": false
++    }
++  },
++
++  // Stats enables internal stats counter.
++  // This setting can be used together with Policy and Api.
++  //"stats":{},
++
++  // Api enables gRPC APIs for external programs to communicate with Xray instance.
++  //"api": {
++    //"tag": "api",
++    //"services": [
++    //  "HandlerService",
++    //  "LoggerService",
++    //  "StatsService"
++    //]
++  //},
++
++  // You may add other entries to the configuration, but they will not be recognized by Xray.
++  "other": {}
++}
+diff --git a/package/network/services/amnezia-xray-core/files/xray.conf b/package/network/services/amnezia-xray-core/files/xray.conf
+new file mode 100644
+index 0000000000..c967d106a1
+--- /dev/null
++++ b/package/network/services/amnezia-xray-core/files/xray.conf
+@@ -0,0 +1,11 @@
++
++config xray 'enabled'
++	option enabled '0'
++
++config xray 'config'
++	option confdir '/etc/xray'
++	list conffiles '/etc/xray/config.json'
++	option datadir '/usr/share/xray'
++	option dialer ''
++	option format 'json'
++
+diff --git a/package/network/services/amnezia-xray-core/files/xray.init b/package/network/services/amnezia-xray-core/files/xray.init
+new file mode 100755
+index 0000000000..7e4b8a7dbd
+--- /dev/null
++++ b/package/network/services/amnezia-xray-core/files/xray.init
+@@ -0,0 +1,58 @@
++#!/bin/sh /etc/rc.common
++
++USE_PROCD=1
++START=99
++
++CONF="xray"
++PROG="/usr/bin/xray"
++
++start_service() {
++	config_load "$CONF"
++
++	local enabled
++	config_get_bool enabled "enabled" "enabled" "0"
++	[ "$enabled" -eq "1" ] || return 1
++
++	local confdir
++	local conffiles
++	local datadir
++	local dialer
++	local format
++
++	config_get confdir "config" "confdir"
++	config_get conffiles "config" "conffiles"
++	config_get datadir "config" "datadir" "/usr/share/xray"
++	config_get dialer "config" "dialer"
++	config_get format "config" "format" "json"
++
++	procd_open_instance "$CONF"
++	procd_set_param command "$PROG" run
++	[ -n "$confdir" ] && procd_append_param command -confdir "$confdir"
++	[ -n "$conffiles" ] && {
++		for i in $conffiles
++		do
++			procd_append_param command -config "$i"
++		done
++	}
++	[ -n "$format" ] && procd_append_param command -format "$format"
++	[ -n "$dialer" ] && procd_set_param env XRAY_BROWSER_DIALER="$dialer"
++	procd_set_param env XRAY_LOCATION_ASSET="$datadir"
++	procd_set_param file $conffiles
++
++	procd_set_param limits core="unlimited"
++	procd_set_param limits nofile="1000000 1000000"
++	procd_set_param stdout 1
++	procd_set_param stderr 1
++	procd_set_param respawn
++
++	procd_close_instance
++}
++
++reload_service() {
++	stop
++	start
++}
++
++service_triggers() {
++	procd_add_reload_trigger "$CONF"
++}
+-- 
+2.47.3
+

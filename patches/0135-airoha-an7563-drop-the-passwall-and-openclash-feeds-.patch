@@ -1,0 +1,42 @@
+From b7d11eeb3a001d18f6af3cc0598505e80cefe82b Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Tue, 24 Nov 2026 14:36:45 +0000
+Subject: [PATCH 135/162] airoha: an7563: drop the passwall and openclash feeds
+ too
+
+downloads.openwrt.org has no passwall, passwall2, passwall_packages or
+openclash feed, so apk update reported four failed repositories. Their
+packages are in the kmod feed of this build.
+---
+ .../etc/uci-defaults/10_xiaomi-be5000-kmod-feed          | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+index 28ed6fdcab..a5024dfc83 100644
+--- a/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+@@ -3,9 +3,10 @@
+ # downloads.openwrt.org has no airoha/an7563 target. The kernel modules of
+ # this build are published per kernel build at the URL below; point the
+ # target feed there, or drop it when the kernel version is unknown. The
+-# packages of the awg, zapret, nikki, podkop and youtubeUnblock feeds are
+-# published there too, so drop their feeds, which downloads.openwrt.org
+-# does not have either.
++# packages of the awg, zapret, nikki, podkop, youtubeUnblock, passwall,
++# passwall2, passwall_packages and openclash feeds are published there
++# too, so drop their feeds, which downloads.openwrt.org does not have
++# either.
+ 
+ . /lib/functions.sh
+ 
+@@ -21,6 +22,6 @@ if [ -n "$kernel" ]; then
+ else
+ 	sed -i "\,/targets/airoha/an7563/,d" "$feeds"
+ fi
+-sed -i "\,/packages/[^/]*/\(awg\|zapret\|nikki\|podkop\|youtubeUnblock\)/packages.adb\$,d" "$feeds"
++sed -i "\,/packages/[^/]*/\(awg\|zapret\|nikki\|podkop\|youtubeUnblock\|passwall\|passwall2\|passwall_packages\|openclash\)/packages.adb\$,d" "$feeds"
+ 
+ exit 0
+-- 
+2.47.3
+

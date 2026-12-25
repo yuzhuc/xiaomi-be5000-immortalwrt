@@ -1,0 +1,259 @@
+From 663d68f3a738e349cacadc4de4286a00897c5f07 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 20:48:00 +0000
+Subject: [PATCH 072/162] luci-app-an7552-npu: add a switch for the Wi-Fi NPU
+ offload
+
+A LuCI page (Network -> NPU acceleration) with one checkbox and an
+explanation of the trade-off, a Russian translation and an init script
+that loads mt7996e with npu_enable as configured: at boot before
+Wi-Fi comes up, and on a change by reloading the driver.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../config/luci-app-an7552-npu/Makefile       | 17 ++++++++
+ .../luci-static/resources/view/an7552-npu.js  | 23 +++++++++++
+ .../luci-app-an7552-npu/po/ru/an7552-npu.po   | 32 +++++++++++++++
+ .../po/templates/an7552-npu.pot               | 32 +++++++++++++++
+ .../root/etc/init.d/an7552-npu                | 40 +++++++++++++++++++
+ .../root/etc/uci-defaults/80_an7552-npu       |  8 ++++
+ .../luci/menu.d/luci-app-an7552-npu.json      | 14 +++++++
+ .../share/rpcd/acl.d/luci-app-an7552-npu.json | 11 +++++
+ 8 files changed, 177 insertions(+)
+ create mode 100644 package/network/config/luci-app-an7552-npu/Makefile
+ create mode 100644 package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+ create mode 100755 package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+ create mode 100755 package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu
+ create mode 100644 package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json
+ create mode 100644 package/network/config/luci-app-an7552-npu/root/usr/share/rpcd/acl.d/luci-app-an7552-npu.json
+
+diff --git a/package/network/config/luci-app-an7552-npu/Makefile b/package/network/config/luci-app-an7552-npu/Makefile
+new file mode 100644
+index 0000000000..60cf1468ce
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/Makefile
+@@ -0,0 +1,17 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++include $(TOPDIR)/rules.mk
++
++PKG_NAME:=luci-app-an7552-npu
++PKG_VERSION:=1
++PKG_RELEASE:=1
++PKG_LICENSE:=GPL-2.0-only
++
++LUCI_TITLE:=LuCI switch for the AN7552 Wi-Fi NPU offload
++LUCI_DESCRIPTION:=Turns the AN7552 NPU Wi-Fi offload of the mt7996e driver on or off
++LUCI_DEPENDS:=+luci-base +kmod-mt7996e
++LUCI_PKGARCH:=all
++
++include $(TOPDIR)/feeds/luci/luci.mk
++
++# call BuildPackage - OpenWrt buildroot signature
+diff --git a/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+new file mode 100644
+index 0000000000..9e345dcf40
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+@@ -0,0 +1,23 @@
++'use strict';
++'require view';
++'require form';
++
++return view.extend({
++	render: function() {
++		var m, s, o;
++
++		m = new form.Map('an7552-npu', _('Wi-Fi NPU acceleration'),
++			_('With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at only about 150 Mbit/s.') + '<br /><br />' +
++			_('With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself.') + '<br /><br />' +
++			_('Turn the NPU off if Wi-Fi clients go through a VPN on this router. Keep it on if the router only forwards traffic. Applying a change restarts Wi-Fi for a few seconds.'));
++
++		s = m.section(form.NamedSection, 'settings', 'npu');
++
++		o = s.option(form.Flag, 'enabled', _('Use the NPU'),
++			_('On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi.'));
++		o.default = o.enabled;
++		o.rmempty = false;
++
++		return m.render();
++	}
++});
+diff --git a/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+new file mode 100644
+index 0000000000..10b37e772d
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+@@ -0,0 +1,32 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: ru\n"
++
++msgid "NPU acceleration"
++msgstr "Ускорение NPU"
++
++msgid "Wi-Fi NPU acceleration"
++msgstr "Ускорение Wi-Fi через NPU"
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at only about 150 Mbit/s."
++msgstr "Когда NPU включён, трафик между Wi-Fi и проводными портами пересылается аппаратно, со скоростью примерно до 1,9 Гбит/с. Но трафик, который обрабатывает сам роутер (VPN — AmneziaWG или Xray, zapret, общий доступ к файлам и другие службы на роутере), доходит до процессора только примерно на 150 Мбит/с."
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr "Когда NPU выключен, весь трафик Wi-Fi идёт через процессор: примерно 1,1 Гбит/с между Wi-Fi и проводными портами, зато до ~900 Мбит/с для трафика самого роутера."
++
++msgid "Turn the NPU off if Wi-Fi clients go through a VPN on this router. Keep it on if the router only forwards traffic. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "Выключите NPU, если устройства в Wi-Fi выходят в интернет через VPN на этом роутере. Оставьте включённым, если роутер только пересылает трафик. При применении изменения Wi-Fi перезапустится на несколько секунд."
++
++
++
++
++
++msgid "Use the NPU"
++msgstr "Использовать NPU"
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr "Включено: самая быстрая пересылка между Wi-Fi и проводными портами. Выключено: самые быстрые VPN и службы роутера по Wi-Fi."
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr "Доступ к переключателю NPU AN7552"
+diff --git a/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+new file mode 100644
+index 0000000000..1dea1d8b8e
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+@@ -0,0 +1,32 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: ru\n"
++
++msgid "NPU acceleration"
++msgstr ""
++
++msgid "Wi-Fi NPU acceleration"
++msgstr ""
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at only about 150 Mbit/s."
++msgstr ""
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr ""
++
++msgid "Turn the NPU off if Wi-Fi clients go through a VPN on this router. Keep it on if the router only forwards traffic. Applying a change restarts Wi-Fi for a few seconds."
++msgstr ""
++
++
++
++
++
++msgid "Use the NPU"
++msgstr ""
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr ""
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr ""
+diff --git a/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+new file mode 100755
+index 0000000000..efaa8e1d19
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+@@ -0,0 +1,40 @@
++#!/bin/sh /etc/rc.common
++# Load mt7996e with or without the AN7552 NPU offload as configured.
++# At boot this runs before netifd brings Wi-Fi up.
++
++START=19
++USE_PROCD=1
++
++PARAM=/sys/module/mt7996e/parameters/npu_enable
++
++npu_apply() {
++	local enabled want running
++
++	config_load an7552-npu
++	config_get_bool enabled settings enabled 1
++	[ "$enabled" = 1 ] && want=Y || want=N
++
++	# Nothing to do without the driver, or when it already matches.
++	[ -r "$PARAM" ] || return 0
++	[ "$(cat "$PARAM")" = "$want" ] && return 0
++
++	ubus -t 2 list network.wireless >/dev/null 2>&1 && running=1
++	[ -n "$running" ] && wifi down
++	sleep 1
++	rmmod mt7996e && insmod mt7996e npu_enable=$want
++	logger -t an7552-npu "mt7996e reloaded with npu_enable=$want"
++	[ -n "$running" ] && wifi up
++	return 0
++}
++
++start_service() {
++	npu_apply
++}
++
++reload_service() {
++	npu_apply
++}
++
++service_triggers() {
++	procd_add_reload_trigger an7552-npu
++}
+diff --git a/package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu b/package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu
+new file mode 100755
+index 0000000000..aa7b2a3ae4
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu
+@@ -0,0 +1,8 @@
++#!/bin/sh
++
++[ -s /etc/config/an7552-npu ] && exit 0
++cat > /etc/config/an7552-npu <<'X'
++config npu 'settings'
++	option enabled '1'
++X
++exit 0
+diff --git a/package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json b/package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json
+new file mode 100644
+index 0000000000..492f3b562d
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json
+@@ -0,0 +1,14 @@
++{
++	"admin/network/an7552-npu": {
++		"title": "NPU acceleration",
++		"order": 70,
++		"action": {
++			"type": "view",
++			"path": "an7552-npu"
++		},
++		"depends": {
++			"acl": [ "luci-app-an7552-npu" ],
++			"uci": { "an7552-npu": true }
++		}
++	}
++}
+diff --git a/package/network/config/luci-app-an7552-npu/root/usr/share/rpcd/acl.d/luci-app-an7552-npu.json b/package/network/config/luci-app-an7552-npu/root/usr/share/rpcd/acl.d/luci-app-an7552-npu.json
+new file mode 100644
+index 0000000000..031437b5e5
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/root/usr/share/rpcd/acl.d/luci-app-an7552-npu.json
+@@ -0,0 +1,11 @@
++{
++	"luci-app-an7552-npu": {
++		"description": "Grant access to the AN7552 NPU switch",
++		"read": {
++			"uci": [ "an7552-npu" ]
++		},
++		"write": {
++			"uci": [ "an7552-npu" ]
++		}
++	}
++}
+-- 
+2.47.3
+

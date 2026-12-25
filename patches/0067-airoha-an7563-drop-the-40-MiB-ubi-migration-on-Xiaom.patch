@@ -1,0 +1,142 @@
+From 888b6071a79cc15c25c9173ead85038fb393c2e2 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 16:01:34 +0000
+Subject: [PATCH 067/162] airoha: an7563: drop the 40 MiB ubi migration on
+ Xiaomi BE5000
+
+The attach code had a separate path for routers upgraded from the
+images that kept the overlay UBI in the first 40 MiB: it told our blocks
+there from the stock data behind them and erased only the latter, so
+the overlay survived the first boot of the bigger partition. Those
+images were out for two days, and the 2026-10-18 release, which does the
+migration, is out.
+
+Keep only what an install from stock needs: format the partition when
+it holds no UBI, more than one UBI image, or more blocks without a UBI
+header than UBI tolerates, attach it otherwise, and format if that
+fails. A router still on a 40 MiB image keeps its settings when it is
+upgraded through the 2026-10-18 release; upgraded directly, it starts
+with defaults.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../base-files/lib/upgrade/be5000-ubi.sh      | 75 +++++--------------
+ 1 file changed, 19 insertions(+), 56 deletions(-)
+
+diff --git a/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh b/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh
+index e43f76db23..63e995663c 100644
+--- a/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh
++++ b/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh
+@@ -4,22 +4,14 @@
+ # (75_ubi_rootfs_data) and sysupgrade (platform.sh); needs nand.sh.
+ #
+ # The kernel does not attach this partition (it would attach one named
+-# "ubi" by itself): up to the 2026-10-17 image it was the 40 MiB "ubi", and
+-# on a router upgraded from there the new part still holds Xiaomi data,
+-# the stock tclinux_slave and a stock UBI image among it. So read the UBI
+-# EC header of every erase block first. "Ours" is the image sequence number
+-# of the first UBI block in the old 40 MiB.
+-#  - No UBI of ours, another UBI image in the old 40 MiB, or more blocks
+-#    without a UBI header there than UBI itself tolerates: the partition is
+-#    not ours (first boot after an install from stock), format it.
+-#  - None of our blocks in the new part yet: this is the first boot after
+-#    the upgrade, erase the new part as a whole.
+-#  - Our blocks in the new part: erase only blocks of another UBI image
+-#    there, one by one, and leave anything else to UBI.
+-# Then attach, and format if that fails.
++# "ubi" by itself). After an install from stock it still holds Xiaomi
++# data: the stock tclinux_slave and a stock UBI image. So read the UBI EC
++# header of every erase block first, and format the partition when it
++# holds no UBI, more than one UBI image, or more blocks without a UBI
++# header than UBI itself tolerates. Otherwise attach, and format if that
++# fails.
+ 
+ BE5000_UBI_PART=ubi-data
+-BE5000_UBI_OLD_SIZE=$((0x2800000))
+ 
+ be5000_ubi_log() {
+ 	echo "be5000-ubi: $*" > /dev/kmsg 2>/dev/null
+@@ -48,9 +40,8 @@ be5000_ubi_format() {
+ 
+ # Print the UBI device of the partition, attaching it first if needed.
+ be5000_ubi_attach() {
+-	local mtdnum ubidev size erasesize blocks old maxjunk i seq ours=
+-	local junk_head=0 other_head=0 junk_tail=0 other_tail=0 ours_tail=0
+-	local other_list=
++	local mtdnum ubidev size erasesize blocks maxjunk i seq ours=
++	local junk=0 other=0
+ 
+ 	ubidev="$(nand_find_ubi "$BE5000_UBI_PART")"
+ 	[ -n "$ubidev" ] && { echo "$ubidev"; return 0; }
+@@ -60,8 +51,6 @@ be5000_ubi_attach() {
+ 	size="$(cat "/sys/class/mtd/mtd$mtdnum/size")"
+ 	erasesize="$(cat "/sys/class/mtd/mtd$mtdnum/erasesize")"
+ 	blocks=$(( size / erasesize ))
+-	old=$(( BE5000_UBI_OLD_SIZE / erasesize ))
+-	[ "$old" -le "$blocks" ] || old=$blocks
+ 	# UBI refuses to attach with this many corrupted blocks or more
+ 	maxjunk=$(( blocks / 20 ))
+ 	[ "$maxjunk" -ge 8 ] || maxjunk=8
+@@ -69,48 +58,22 @@ be5000_ubi_attach() {
+ 	i=0
+ 	while [ "$i" -lt "$blocks" ]; do
+ 		seq="$(be5000_ubi_peb_seq "$mtdnum" "$i" "$erasesize")"
+-		if [ "$i" -lt "$old" ]; then
+-			case "$seq" in
+-			-) ;;
+-			x) junk_head=$(( junk_head + 1 )) ;;
+-			*)
+-				[ -n "$ours" ] || ours="$seq"
+-				[ "$seq" = "$ours" ] || other_head=$(( other_head + 1 ))
+-				;;
+-			esac
+-		else
+-			case "$seq" in
+-			-) ;;
+-			x) junk_tail=$(( junk_tail + 1 )) ;;
+-			"$ours") ours_tail=$(( ours_tail + 1 )) ;;
+-			*)
+-				other_tail=$(( other_tail + 1 ))
+-				other_list="$other_list $i"
+-				;;
+-			esac
+-		fi
++		case "$seq" in
++		-) ;;
++		x) junk=$(( junk + 1 )) ;;
++		*)
++			[ -n "$ours" ] || ours="$seq"
++			[ "$seq" = "$ours" ] || other=$(( other + 1 ))
++			;;
++		esac
+ 		i=$(( i + 1 ))
+ 	done
+-	be5000_ubi_log "mtd$mtdnum: $blocks blocks, image ${ours:-none};" \
+-		"old part: $junk_head without UBI header, $other_head of another UBI;" \
+-		"new part: $ours_tail ours, $junk_tail without UBI header, $other_tail of another UBI"
++	be5000_ubi_log "mtd$mtdnum: $blocks blocks, image ${ours:-none}," \
++		"$junk without UBI header, $other of another UBI image"
+ 
+-	if [ -z "$ours" ] || [ "$other_head" -gt 0 ] ||
+-	   [ "$junk_head" -ge "$maxjunk" ]; then
++	if [ -z "$ours" ] || [ "$other" -gt 0 ] || [ "$junk" -ge "$maxjunk" ]; then
+ 		be5000_ubi_format "$mtdnum" || return 1
+ 	else
+-		if [ "$ours_tail" -eq 0 ] &&
+-		   [ $(( junk_tail + other_tail )) -gt 0 ]; then
+-			be5000_ubi_log "erasing mtd$mtdnum behind the old 40 MiB"
+-			echo "- erasing mtd$mtdnum behind the old 40 MiB -" >&2
+-			flash_erase -q "/dev/mtd$mtdnum" $(( old * erasesize )) \
+-				$(( blocks - old )) >&2 || return 1
+-		else
+-			for i in $other_list; do
+-				be5000_ubi_log "erasing block $i of another UBI image"
+-				flash_erase -q "/dev/mtd$mtdnum" $(( i * erasesize )) 1 >&2
+-			done
+-		fi
+ 		be5000_ubi_log "attaching mtd$mtdnum"
+ 		ubiattach -m "$mtdnum" >/dev/null 2>&1 ||
+ 			be5000_ubi_format "$mtdnum" || return 1
+-- 
+2.47.3
+

@@ -1,0 +1,56 @@
+From e80a219c63b48b336a3ad127582acd001c348cdc Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 15:45:15 +0000
+Subject: [PATCH 065/162] mt76: an7552: identify MLO stations by their MLD
+ address
+
+The NPU compares the source address of a received frame with the
+address in its station table. The radio translates the frames of an MLO
+station to the MLD address, but the driver stored the link address, so
+every uplink frame of an MLO station failed the check and went through
+the host: about 167 Mbit/s up and 750 Mbit/s down for a MacBook on a
+2.4 + 5 GHz MLD.
+
+Store the MLD address; for a non-MLO station it is the link address.
+The same MacBook now gets 1.52 to 1.76 Gbit/s up and 1.90 to 1.93 Gbit/s
+down over the 5 GHz link.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ package/kernel/mt76/patches/990-an7552-source-npu.patch | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/package/kernel/mt76/patches/990-an7552-source-npu.patch b/package/kernel/mt76/patches/990-an7552-source-npu.patch
+index 0ce91ff461..72e6aa0567 100644
+--- a/package/kernel/mt76/patches/990-an7552-source-npu.patch
++++ b/package/kernel/mt76/patches/990-an7552-source-npu.patch
+@@ -1234,7 +1234,7 @@ index 28a9a33f..82eb9d9a 100644
+  			mt7996_mcu_get_all_sta_info(phy, UNI_ALL_STA_TXRX_MSDU_COUNT);
+  		}
+ diff --git a/mt7996/main.c b/mt7996/main.c
+-index 741cb6b4..9ad6b9cc 100644
++index 741cb6b4..b5db34ad 100644
+ --- a/mt7996/main.c
+ +++ b/mt7996/main.c
+ @@ -189,6 +189,34 @@ mt7996_init_bitrate_mask(struct ieee80211_vif *vif, struct mt7996_vif_link *mlin
+@@ -1381,7 +1381,7 @@ index 741cb6b4..9ad6b9cc 100644
+ +		err = an7552_npu_station_set(dev->mt76.mmio.an7552,
+ +					    msta_link->wcid.idx,
+ +					    link->mt76.band_idx, link->mt76.idx,
+-+					    link_sta->addr, true);
+++					    link_sta->sta->addr, true);
+ +	}
+  
+  	/* remove and add beacon in order to enable beacon protection */
+@@ -1442,7 +1442,7 @@ index 741cb6b4..9ad6b9cc 100644
+  				return err;
+ +			err = an7552_npu_station_set(dev->mt76.mmio.an7552, msta_link->wcid.idx,
+ +						     link->mt76.band_idx, link->mt76.idx,
+-+						     link_sta->addr, true);
+++						     link_sta->sta->addr, true);
+ +			if (err)
+ +				return err;
+ +			msta_link->npu_authorized = true;
+-- 
+2.47.3
+

@@ -1,0 +1,677 @@
+From 603569539ea78687d2b3500e9932aef2a192e9a8 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pavel@chartmogul.com>
+Date: Fri, 30 Oct 2026 19:21:31 +0000
+Subject: [PATCH 100/162] luci-app-an7552-npu: Advanced settings page with a
+ Wi-Fi 7 MLO network
+
+Rename the page to Advanced settings: it holds the NPU switch, the Wi-Fi
+latency, the PPPoE MSS and now the MLO network, so NPU acceleration
+becomes the title of its own section.
+
+Add an MLO section: name, password and network of one WPA3 wifi-iface
+over every enabled 2.4 and 5 GHz radio. The init script owns
+wireless.an7552_mlo, rebuilds it from an7552-npu.mlo and removes it when
+MLO is off.
+
+The LuCI wireless page fails on a wifi-iface listing several radios, so
+keep the luci-base network.js fix (openwrt/luci#9102) under feeds-patches;
+it is committed to the luci feed checkout.
+---
+ ...ndle-wifi-iface-with-several-devices.patch | 103 ++++++++++++++++++
+ .../config/luci-app-an7552-npu/Makefile       |   2 +-
+ .../luci-static/resources/view/an7552-npu.js  |  29 ++++-
+ .../luci-app-an7552-npu/po/de/an7552-npu.po   |  28 ++++-
+ .../luci-app-an7552-npu/po/es/an7552-npu.po   |  28 ++++-
+ .../luci-app-an7552-npu/po/fr/an7552-npu.po   |  28 ++++-
+ .../po/pt_BR/an7552-npu.po                    |  28 ++++-
+ .../luci-app-an7552-npu/po/ru/an7552-npu.po   |  28 ++++-
+ .../po/templates/an7552-npu.pot               |  26 ++++-
+ .../luci-app-an7552-npu/po/uk/an7552-npu.po   |  28 ++++-
+ .../po/zh_Hans/an7552-npu.po                  |  28 ++++-
+ .../root/etc/init.d/an7552-npu                |  63 ++++++++++-
+ .../root/etc/uci-defaults/80_an7552-npu       |   5 +
+ .../luci/menu.d/luci-app-an7552-npu.json      |   2 +-
+ 14 files changed, 401 insertions(+), 25 deletions(-)
+ create mode 100644 feeds-patches/luci/modules/luci-base/patches/001-network-handle-wifi-iface-with-several-devices.patch
+
+diff --git a/feeds-patches/luci/modules/luci-base/patches/001-network-handle-wifi-iface-with-several-devices.patch b/feeds-patches/luci/modules/luci-base/patches/001-network-handle-wifi-iface-with-several-devices.patch
+new file mode 100644
+index 0000000000..fa4560bd7f
+--- /dev/null
++++ b/feeds-patches/luci/modules/luci-base/patches/001-network-handle-wifi-iface-with-several-devices.patch
+@@ -0,0 +1,103 @@
++diff --git a/htdocs/luci-static/resources/network.js b/htdocs/luci-static/resources/network.js
++index b5e4c2b13da7..c9e35e578f54 100644
++--- a/htdocs/luci-static/resources/network.js
+++++ b/htdocs/luci-static/resources/network.js
++@@ -177,13 +177,19 @@ function isWifiIfname(ifname) {
++ 	return false;
++ }
++ 
+++/* An MLO network lists several radios in its device option; it is kept
+++ * under the first one, so everything that expects one radio name gets it. */
+++function wifiRadioOf(device) {
+++	return L.toArray(device)[0];
+++}
+++
++ function getWifiSidByNetid(netid) {
++ 	const m = /^(\w+)\.network(\d+)$/.exec(netid);
++ 	if (m) {
++ 		const sections = uci.sections('wireless', 'wifi-iface');
++ 		let n = 0;
++ 		for (let s of sections) {
++-			if (s.device != m[1])
+++			if (wifiRadioOf(s.device) != m[1])
++ 				continue;
++ 
++ 			if (++n == +m[2])
++@@ -211,12 +217,12 @@ function getWifiSidByIfname(ifname) {
++ function getWifiNetidBySid(sid) {
++ 	const s = uci.get('wireless', sid);
++ 	if (s != null && s['.type'] == 'wifi-iface') {
++-		const radioname = s.device;
+++		const radioname = wifiRadioOf(s.device);
++ 		if (typeof(radioname) == 'string') {
++ 			const sections = uci.sections('wireless', 'wifi-iface');
++ 			let n = 0;
++ 			for (let sec of sections) {
++-				if (sec.device != radioname)
+++				if (wifiRadioOf(sec.device) != radioname)
++ 					continue;
++ 
++ 				n++;
++@@ -224,7 +230,7 @@ function getWifiNetidBySid(sid) {
++ 				if (sec['.name'] != s['.name'])
++ 					continue;
++ 
++-				return [ '%s.network%d'.format(s.device, n), s.device ];
+++				return [ '%s.network%d'.format(radioname, n), radioname ];
++ 			}
++ 
++ 		}
++@@ -1292,12 +1298,14 @@ Network = baseclass.extend(/** @lends LuCI.network.prototype */ {
++ 			const networkCount = {};
++ 
++ 			for (let wf_if of uciWifiIfaces) {
++-				if (typeof(wf_if.device) != 'string')
+++				const radio = wifiRadioOf(wf_if.device);
+++
+++				if (typeof(radio) != 'string')
++ 					continue;
++ 
++-				networkCount[wf_if.device] = (networkCount[wf_if.device] || 0) + 1;
+++				networkCount[radio] = (networkCount[radio] || 0) + 1;
++ 
++-				const netid = '%s.network%d'.format(wf_if.device, networkCount[wf_if.device]);
+++				const netid = '%s.network%d'.format(radio, networkCount[radio]);
++ 
++ 				devices[netid] = this.instantiateDevice(netid);
++ 			}
++@@ -2779,7 +2787,7 @@ Protocol = baseclass.extend(/** @lends LuCI.network.Protocol.prototype */ {
++ 		const uciWifiIfaces = uci.sections('wireless', 'wifi-iface');
++ 
++ 		for (let wf_if of uciWifiIfaces) {
++-			if (typeof(wf_if.device) != 'string')
+++			if (typeof(wifiRadioOf(wf_if.device)) != 'string')
++ 				continue;
++ 
++ 			const networks = L.toArray(wf_if.network);
++@@ -3602,7 +3610,7 @@ WifiDevice = baseclass.extend(/** @lends LuCI.network.WifiDevice.prototype */ {
++ 		return Network.prototype.getWifiNetwork(network).then(L.bind(function(networkInstance) {
++ 			const uciWifiIface = (networkInstance.sid ? uci.get('wireless', networkInstance.sid) : null);
++ 
++-			if (uciWifiIface == null || uciWifiIface['.type'] != 'wifi-iface' || uciWifiIface.device != this.sid)
+++			if (uciWifiIface == null || uciWifiIface['.type'] != 'wifi-iface' || wifiRadioOf(uciWifiIface.device) != this.sid)
++ 				return Promise.reject();
++ 
++ 			return networkInstance;
++@@ -3679,7 +3687,7 @@ WifiDevice = baseclass.extend(/** @lends LuCI.network.WifiDevice.prototype */ {
++ 				sid = getWifiSidByIfname(network);
++ 		}
++ 
++-		if (sid == null || uci.get('wireless', sid, 'device') != this.sid)
+++		if (sid == null || wifiRadioOf(uci.get('wireless', sid, 'device')) != this.sid)
++ 			return Promise.resolve(false);
++ 
++ 		uci.remove('wireless', sid);
++@@ -3895,7 +3903,7 @@ WifiNetwork = baseclass.extend(/** @lends LuCI.network.WifiNetwork.prototype */
++ 	 * or `null` if it cannot be determined.
++ 	 */
++ 	getWifiDeviceName() {
++-		return this.ubus('radio') || this.get('device');
+++		return this.ubus('radio') || wifiRadioOf(this.get('device'));
++ 	},
++ 
++ 	/**
+diff --git a/package/network/config/luci-app-an7552-npu/Makefile b/package/network/config/luci-app-an7552-npu/Makefile
+index 8f0872ccc6..662f36622e 100644
+--- a/package/network/config/luci-app-an7552-npu/Makefile
++++ b/package/network/config/luci-app-an7552-npu/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=luci-app-an7552-npu
+ PKG_VERSION:=1
+-PKG_RELEASE:=4
++PKG_RELEASE:=5
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ LUCI_TITLE:=LuCI switch for the AN7552 Wi-Fi NPU offload
+diff --git a/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+index c503f67d37..ef7ee1ab97 100644
+--- a/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
++++ b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+@@ -6,13 +6,13 @@ return view.extend({
+ 	render: function() {
+ 		var m, s, o;
+ 
+-		m = new form.Map('an7552-npu', _('Wi-Fi NPU acceleration'),
++		m = new form.Map('an7552-npu', _('Advanced settings'));
++
++		s = m.section(form.NamedSection, 'settings', 'npu', _('Wi-Fi NPU acceleration'),
+ 			_('With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s.') + '<br /><br />' +
+ 			_('With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself.') + '<br /><br />' +
+ 			_('Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds.'));
+ 
+-		s = m.section(form.NamedSection, 'settings', 'npu');
+-
+ 		o = s.option(form.Flag, 'enabled', _('Use the NPU'),
+ 			_('On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi.'));
+ 		o.default = o.enabled;
+@@ -34,6 +34,29 @@ return view.extend({
+ 		o.datatype = 'range(536,1460)';
+ 		o.placeholder = _('off');
+ 
++		s = m.section(form.NamedSection, 'mlo', 'mlo', _('Wi-Fi 7 MLO'),
++			_('A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops.') + '<br /><br />' +
++			_('The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off.'));
++
++		o = s.option(form.Flag, 'enabled', _('Enable MLO network'));
++		o.default = o.disabled;
++		o.rmempty = false;
++
++		o = s.option(form.Value, 'ssid', _('Network name (SSID)'));
++		o.datatype = 'maxlength(32)';
++		o.depends('enabled', '1');
++		o.validate = function(section_id, value) {
++			return value ? true : _('Expecting: non-empty value');
++		};
++
++		o = s.option(form.Value, 'key', _('Password'));
++		o.password = true;
++		o.datatype = 'wpakey';
++		o.depends('enabled', '1');
++		o.validate = function(section_id, value) {
++			return (value && value.length >= 8) ? true : _('At least 8 characters');
++		};
++
+ 		return m.render();
+ 	}
+ });
+diff --git a/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
+index c296b56e69..60d71fb146 100644
+--- a/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
+@@ -3,8 +3,8 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Language: de\n"
+ 
+-msgid "NPU acceleration"
+-msgstr "NPU-Beschleunigung"
++msgid "Advanced settings"
++msgstr "Erweiterte Einstellungen"
+ 
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "WLAN-Beschleunigung durch die NPU"
+@@ -54,3 +54,27 @@ msgstr "Von 536 bis 1460. IPv6-Verbindungen erhalten 20 Byte weniger."
+ 
+ msgid "off"
+ msgstr "aus"
++
++msgid "Wi-Fi 7 MLO"
++msgstr "Wi-Fi 7 MLO"
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr "Ein eigenes Netz für Wi-Fi-7-Geräte auf 2,4 und 5 GHz gleichzeitig (Multi-Link Operation). Ein solches Gerät bleibt über beide Bänder verbunden und arbeitet auf 2,4 GHz weiter, wenn 5 GHz ausfällt."
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr "Das Netz verwendet nur WPA3. Ändern Sie es nur hier: Der Router baut es aus diesen Einstellungen auf und entfernt es, wenn MLO aus ist."
++
++msgid "Enable MLO network"
++msgstr "MLO-Netz aktivieren"
++
++msgid "Network name (SSID)"
++msgstr "Netzname (SSID)"
++
++msgid "Expecting: non-empty value"
++msgstr "Wert erforderlich"
++
++msgid "Password"
++msgstr "Passwort"
++
++msgid "At least 8 characters"
++msgstr "Mindestens 8 Zeichen"
+diff --git a/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
+index 5eb084d1dd..7a8182c7af 100644
+--- a/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
+@@ -3,8 +3,8 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Language: es\n"
+ 
+-msgid "NPU acceleration"
+-msgstr "Aceleración NPU"
++msgid "Advanced settings"
++msgstr "Ajustes avanzados"
+ 
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "Aceleración de Wi-Fi por NPU"
+@@ -54,3 +54,27 @@ msgstr "De 536 a 1460. Las conexiones IPv6 reciben 20 bytes menos."
+ 
+ msgid "off"
+ msgstr "desactivado"
++
++msgid "Wi-Fi 7 MLO"
++msgstr "Wi-Fi 7 MLO"
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr "Una red aparte para dispositivos Wi-Fi 7 en 2,4 y 5 GHz a la vez (Multi-Link Operation). Un dispositivo así permanece conectado por ambas bandas y sigue funcionando en 2,4 GHz si se pierde 5 GHz."
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr "La red solo usa WPA3. Cámbiela solo aquí: el router la crea a partir de estos ajustes y la elimina cuando MLO está desactivado."
++
++msgid "Enable MLO network"
++msgstr "Activar la red MLO"
++
++msgid "Network name (SSID)"
++msgstr "Nombre de red (SSID)"
++
++msgid "Expecting: non-empty value"
++msgstr "Se necesita un valor"
++
++msgid "Password"
++msgstr "Contraseña"
++
++msgid "At least 8 characters"
++msgstr "Al menos 8 caracteres"
+diff --git a/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
+index aa904eef5f..a28fde46c9 100644
+--- a/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
+@@ -3,8 +3,8 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Language: fr\n"
+ 
+-msgid "NPU acceleration"
+-msgstr "Accélération NPU"
++msgid "Advanced settings"
++msgstr "Paramètres avancés"
+ 
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "Accélération Wi-Fi par la NPU"
+@@ -54,3 +54,27 @@ msgstr "De 536 à 1460. Les connexions IPv6 reçoivent 20 octets de moins."
+ 
+ msgid "off"
+ msgstr "désactivé"
++
++msgid "Wi-Fi 7 MLO"
++msgstr "Wi-Fi 7 MLO"
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr "Un réseau séparé pour les appareils Wi-Fi 7 sur 2,4 et 5 GHz à la fois (Multi-Link Operation). Un tel appareil reste connecté sur les deux bandes et continue à fonctionner en 2,4 GHz si le 5 GHz est perdu."
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr "Le réseau utilise uniquement WPA3. Modifiez-le uniquement ici : le routeur le construit à partir de ces réglages et le supprime quand MLO est désactivé."
++
++msgid "Enable MLO network"
++msgstr "Activer le réseau MLO"
++
++msgid "Network name (SSID)"
++msgstr "Nom du réseau (SSID)"
++
++msgid "Expecting: non-empty value"
++msgstr "Valeur requise"
++
++msgid "Password"
++msgstr "Mot de passe"
++
++msgid "At least 8 characters"
++msgstr "Au moins 8 caractères"
+diff --git a/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
+index 02475ef9b9..e17272094e 100644
+--- a/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
+@@ -3,8 +3,8 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Language: pt_BR\n"
+ 
+-msgid "NPU acceleration"
+-msgstr "Aceleração NPU"
++msgid "Advanced settings"
++msgstr "Configurações avançadas"
+ 
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "Aceleração do Wi-Fi pela NPU"
+@@ -54,3 +54,27 @@ msgstr "De 536 a 1460. Conexões IPv6 recebem 20 bytes a menos."
+ 
+ msgid "off"
+ msgstr "desligado"
++
++msgid "Wi-Fi 7 MLO"
++msgstr "Wi-Fi 7 MLO"
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr "Uma rede separada para dispositivos Wi-Fi 7 em 2,4 e 5 GHz ao mesmo tempo (Multi-Link Operation). Esse dispositivo fica conectado pelas duas bandas e continua funcionando em 2,4 GHz se o 5 GHz cair."
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr "A rede usa somente WPA3. Altere-a apenas aqui: o roteador a monta a partir destas configurações e a remove quando o MLO está desligado."
++
++msgid "Enable MLO network"
++msgstr "Ativar a rede MLO"
++
++msgid "Network name (SSID)"
++msgstr "Nome da rede (SSID)"
++
++msgid "Expecting: non-empty value"
++msgstr "É necessário um valor"
++
++msgid "Password"
++msgstr "Senha"
++
++msgid "At least 8 characters"
++msgstr "Pelo menos 8 caracteres"
+diff --git a/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+index d15ba93b42..cc8692deba 100644
+--- a/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+@@ -3,8 +3,8 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Language: ru\n"
+ 
+-msgid "NPU acceleration"
+-msgstr "Ускорение NPU"
++msgid "Advanced settings"
++msgstr "Дополнительные настройки"
+ 
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "Ускорение Wi-Fi через NPU"
+@@ -54,3 +54,27 @@ msgstr "От 536 до 1460. Для соединений IPv6 на 20 байт м
+ 
+ msgid "off"
+ msgstr "выкл."
++
++msgid "Wi-Fi 7 MLO"
++msgstr "Wi-Fi 7 MLO"
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr "Отдельная сеть для устройств с Wi-Fi 7 сразу на 2,4 и 5 ГГц (Multi-Link Operation). Такое устройство подключено через оба диапазона и продолжает работать на 2,4 ГГц, если 5 ГГц пропадёт."
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr "Сеть работает только с WPA3. Меняйте её только здесь: роутер собирает её из этих настроек и удаляет, когда MLO выключено."
++
++msgid "Enable MLO network"
++msgstr "Включить сеть MLO"
++
++msgid "Network name (SSID)"
++msgstr "Имя сети (SSID)"
++
++msgid "Expecting: non-empty value"
++msgstr "Нужно указать значение"
++
++msgid "Password"
++msgstr "Пароль"
++
++msgid "At least 8 characters"
++msgstr "Не меньше 8 символов"
+diff --git a/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+index de8bf313f0..557de83e71 100644
+--- a/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
++++ b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+@@ -1,7 +1,7 @@
+ msgid ""
+ msgstr "Content-Type: text/plain; charset=UTF-8"
+ 
+-msgid "NPU acceleration"
++msgid "Advanced settings"
+ msgstr ""
+ 
+ msgid "Wi-Fi NPU acceleration"
+@@ -52,3 +52,27 @@ msgstr ""
+ 
+ msgid "off"
+ msgstr ""
++
++msgid "Wi-Fi 7 MLO"
++msgstr ""
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr ""
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr ""
++
++msgid "Enable MLO network"
++msgstr ""
++
++msgid "Network name (SSID)"
++msgstr ""
++
++msgid "Expecting: non-empty value"
++msgstr ""
++
++msgid "Password"
++msgstr ""
++
++msgid "At least 8 characters"
++msgstr ""
+diff --git a/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
+index 3fbb119816..36e8aa4b23 100644
+--- a/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
+@@ -3,8 +3,8 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Language: uk\n"
+ 
+-msgid "NPU acceleration"
+-msgstr "Прискорення NPU"
++msgid "Advanced settings"
++msgstr "Додаткові налаштування"
+ 
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "Прискорення Wi-Fi через NPU"
+@@ -54,3 +54,27 @@ msgstr "Від 536 до 1460. Для з'єднань IPv6 на 20 байтів 
+ 
+ msgid "off"
+ msgstr "вимк."
++
++msgid "Wi-Fi 7 MLO"
++msgstr "Wi-Fi 7 MLO"
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr "Окрема мережа для пристроїв з Wi-Fi 7 одразу на 2,4 і 5 ГГц (Multi-Link Operation). Такий пристрій під'єднаний через обидва діапазони і продовжує працювати на 2,4 ГГц, якщо 5 ГГц зникне."
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr "Мережа працює лише з WPA3. Змінюйте її тільки тут: роутер збирає її з цих налаштувань і видаляє, коли MLO вимкнено."
++
++msgid "Enable MLO network"
++msgstr "Увімкнути мережу MLO"
++
++msgid "Network name (SSID)"
++msgstr "Назва мережі (SSID)"
++
++msgid "Expecting: non-empty value"
++msgstr "Потрібно вказати значення"
++
++msgid "Password"
++msgstr "Пароль"
++
++msgid "At least 8 characters"
++msgstr "Щонайменше 8 символів"
+diff --git a/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
+index 0ee7873831..a594c02865 100644
+--- a/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
+@@ -3,8 +3,8 @@ msgstr ""
+ "Content-Type: text/plain; charset=UTF-8\n"
+ "Language: zh_Hans\n"
+ 
+-msgid "NPU acceleration"
+-msgstr "NPU 加速"
++msgid "Advanced settings"
++msgstr "高级设置"
+ 
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "Wi-Fi NPU 加速"
+@@ -54,3 +54,27 @@ msgstr "范围 536 到 1460。IPv6 连接少 20 字节。"
+ 
+ msgid "off"
+ msgstr "关闭"
++
++msgid "Wi-Fi 7 MLO"
++msgstr "Wi-Fi 7 MLO"
++
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgstr "为 Wi-Fi 7 设备同时在 2.4 GHz 和 5 GHz 上提供的独立网络（多链路操作）。此类设备通过两个频段保持连接，5 GHz 断开时仍可在 2.4 GHz 上工作。"
++
++msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
++msgstr "该网络仅使用 WPA3。请只在此处修改：路由器根据这些设置生成该网络，并在关闭 MLO 时将其删除。"
++
++msgid "Enable MLO network"
++msgstr "启用 MLO 网络"
++
++msgid "Network name (SSID)"
++msgstr "网络名称（SSID）"
++
++msgid "Expecting: non-empty value"
++msgstr "需要填写此项"
++
++msgid "Password"
++msgstr "密码"
++
++msgid "At least 8 characters"
++msgstr "至少 8 个字符"
+diff --git a/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+index a975d5444e..a9bb640be8 100755
+--- a/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
++++ b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+@@ -1,6 +1,7 @@
+ #!/bin/sh /etc/rc.common
+ # Load mt7996e with or without the AN7552 NPU offload as configured, set
+-# the 5 GHz BE TXOP for the gaming mode and the TCP MSS on PPPoE links.
++# the 5 GHz BE TXOP for the gaming mode, the TCP MSS on PPPoE links and the
++# Wi-Fi 7 MLO network.
+ # At boot this runs before netifd brings Wi-Fi up and before firewall4.
+ 
+ START=19
+@@ -8,6 +9,7 @@ USE_PROCD=1
+ 
+ PARAM=/sys/module/mt7996e/parameters/npu_enable
+ MSS_NFT=/etc/nftables.d/90-pppoe-mss.nft
++MLO_IFACE=an7552_mlo
+ 
+ # Gaming mode: 2 ms BE TXOP on 5 GHz radios. Off: back to the 16 ms the
+ # image sets, unless the TXOP was changed by hand.
+@@ -99,20 +101,71 @@ chain pppoe_mss {
+ 	return 0
+ }
+ 
++# Wi-Fi 7 MLO: one WPA3 wifi-iface over every enabled 2.4 and 5 GHz radio.
++# The section is owned by this script: it is rebuilt from an7552-npu.mlo
++# and removed when MLO is off. Returns 0 when the wireless config changed.
++mlo_apply() {
++	local enabled ssid key network radio radios= n=0 cur new
++
++	config_load an7552-npu
++	config_get_bool enabled mlo enabled 0
++	config_get ssid mlo ssid
++	config_get key mlo key
++	config_get network mlo network lan
++
++	for radio in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
++		case "$(uci -q get wireless.$radio.band)" in 2g|5g) ;; *) continue;; esac
++		[ "$(uci -q get wireless.$radio.disabled)" = 1 ] && continue
++		radios="$radios $radio"
++		n=$((n + 1))
++	done
++
++	cur=$(uci -q show wireless.$MLO_IFACE)
++	uci -q delete wireless.$MLO_IFACE
++	if [ "$enabled" = 1 ] && [ -n "$ssid" ] && [ ${#key} -ge 8 ] && [ $n -ge 2 ]; then
++		uci set wireless.$MLO_IFACE=wifi-iface
++		for radio in $radios; do
++			uci add_list wireless.$MLO_IFACE.device=$radio
++		done
++		uci set wireless.$MLO_IFACE.mlo=1
++		uci set wireless.$MLO_IFACE.mode=ap
++		uci set wireless.$MLO_IFACE.network="$network"
++		uci set wireless.$MLO_IFACE.ssid="$ssid"
++		uci set wireless.$MLO_IFACE.encryption=sae
++		uci set wireless.$MLO_IFACE.key="$key"
++	elif [ "$enabled" = 1 ]; then
++		logger -t an7552-npu "MLO needs a name, a password of 8+ characters and two radios"
++	fi
++	new=$(uci -q show wireless.$MLO_IFACE)
++	if [ "$cur" = "$new" ]; then
++		uci revert wireless.$MLO_IFACE
++		return 1
++	fi
++	uci commit wireless
++	if [ -n "$new" ]; then
++		logger -t an7552-npu "MLO network $ssid set on$radios"
++	else
++		logger -t an7552-npu "MLO network removed"
++	fi
++	return 0
++}
++
+ start_service() {
+ 	mss_apply
+ 	txop_apply
++	mlo_apply
+ 	npu_apply
+ }
+ 
+ reload_service() {
+-	local txop_changed=
++	local wifi_changed=
+ 
+ 	mss_apply && /etc/init.d/firewall reload
+-	txop_apply && txop_changed=1
+-	# a driver reload restarts Wi-Fi with the new TXOP anyway
++	txop_apply && wifi_changed=1
++	mlo_apply && wifi_changed=1
++	# a driver reload restarts Wi-Fi with the new settings anyway
+ 	npu_apply && return 0
+-	[ -n "$txop_changed" ] && ubus -t 2 list network.wireless >/dev/null 2>&1 && wifi reload
++	[ -n "$wifi_changed" ] && ubus -t 2 list network.wireless >/dev/null 2>&1 && wifi reload
+ 	return 0
+ }
+ 
+diff --git a/package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu b/package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu
+index c05a66a3b1..e4d55820ee 100755
+--- a/package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu
++++ b/package/network/config/luci-app-an7552-npu/root/etc/uci-defaults/80_an7552-npu
+@@ -16,4 +16,9 @@ uci -q get an7552-npu.pppoe >/dev/null || {
+ 	uci set an7552-npu.pppoe.mss=1452
+ 	uci commit an7552-npu
+ }
++uci -q get an7552-npu.mlo >/dev/null || {
++	uci set an7552-npu.mlo=mlo
++	uci set an7552-npu.mlo.enabled=0
++	uci commit an7552-npu
++}
+ exit 0
+diff --git a/package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json b/package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json
+index 492f3b562d..1d2909f467 100644
+--- a/package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json
++++ b/package/network/config/luci-app-an7552-npu/root/usr/share/luci/menu.d/luci-app-an7552-npu.json
+@@ -1,6 +1,6 @@
+ {
+ 	"admin/network/an7552-npu": {
+-		"title": "NPU acceleration",
++		"title": "Advanced settings",
+ 		"order": 70,
+ 		"action": {
+ 			"type": "view",
+-- 
+2.47.3
+

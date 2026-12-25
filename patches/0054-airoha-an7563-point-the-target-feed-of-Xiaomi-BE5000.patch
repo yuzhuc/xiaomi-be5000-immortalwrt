@@ -1,0 +1,50 @@
+From 43370fb7e072da25a566b865ae1f02ae8a83c4fd Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 17 Oct 2026 10:47:00 +0000
+Subject: [PATCH 054/162] airoha: an7563: point the target feed of Xiaomi
+ BE5000 at its kmod feed
+
+downloads.openwrt.org has no airoha/an7563 target, so apk reports the
+target feed as unavailable on every update and no kernel module can be
+installed. The kernel modules of each build are published on the GitHub
+Pages of the BE5000 repository, one directory per kernel version and
+vermagic hash. Point the target feed there on first boot, or drop it when
+the installed kernel version cannot be read.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../uci-defaults/10_xiaomi-be5000-kmod-feed   | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+new file mode 100644
+index 0000000000..480698a1a4
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+@@ -0,0 +1,22 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++# downloads.openwrt.org has no airoha/an7563 target. The kernel modules of
++# this build are published per kernel build at the URL below; point the
++# target feed there, or drop it when the kernel version is unknown.
++
++. /lib/functions.sh
++
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++
++feeds=/etc/apk/repositories.d/distfeeds.list
++base=https://pabragin.github.io/xiaomi-be5000-openwrt/kmods
++kernel=$(apk list -I kernel 2>/dev/null |
++	sed -n "s/^kernel-\([0-9.]*\)~\([0-9a-f]*\)-r[0-9]* .*/\1-\2/p")
++
++if [ -n "$kernel" ]; then
++	sed -i "s,^.*/targets/airoha/an7563/packages/packages.adb\$,$base/$kernel/packages.adb," "$feeds"
++else
++	sed -i "\,/targets/airoha/an7563/,d" "$feeds"
++fi
++
++exit 0
+-- 
+2.47.3
+

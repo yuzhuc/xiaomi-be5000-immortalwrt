@@ -1,0 +1,47 @@
+From 982a5effc9781cdc6997f98f95214fddca7fe8f9 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Fri, 16 Oct 2026 12:37:19 +0000
+Subject: [PATCH 050/162] airoha: an7563: random Wi-Fi MAC base without
+ calibration on Xiaomi BE5000
+
+Without the Wi-Fi calibration in art, mt7996 falls back to the MediaTek
+default EEPROM and every unit gets 00:0c:43:26:60:10. Set a random
+locally administered macaddr_base per radio once on first boot.
+---
+ .../09_xiaomi-be5000-wifi-macaddr             | 24 +++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/09_xiaomi-be5000-wifi-macaddr
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/09_xiaomi-be5000-wifi-macaddr b/target/linux/airoha/an7563/base-files/etc/uci-defaults/09_xiaomi-be5000-wifi-macaddr
+new file mode 100644
+index 0000000000..bac4c0fa89
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/09_xiaomi-be5000-wifi-macaddr
+@@ -0,0 +1,24 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++# Without its Wi-Fi calibration in "art", mt7996 loads the MediaTek default
++# EEPROM, whose MAC address is the same on every unit. Give each radio a
++# random locally administered base once; it is kept in the config.
++
++. /lib/functions.sh
++. /lib/functions/system.sh
++
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++[ "$(cat /sys/class/ieee80211/phy0/macaddress 2>/dev/null)" = 00:0c:43:26:60:10 ] || exit 0
++
++[ -s /etc/config/wireless ] || /sbin/wifi config
++
++base=$(macaddr_random)
++idx=0
++for radio in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
++	[ -n "$(uci -q get wireless.$radio.macaddr_base)" ] && continue
++	uci set wireless.$radio.macaddr_base=$(macaddr_add "$base" $((idx * 16)))
++	idx=$((idx + 1))
++done
++uci commit wireless
++
++exit 0
+-- 
+2.47.3
+

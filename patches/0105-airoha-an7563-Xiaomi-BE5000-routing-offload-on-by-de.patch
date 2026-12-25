@@ -1,0 +1,48 @@
+From 7ba4979618dca94dad313bb7ea13ffecbeee0bba Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Tue, 3 Nov 2026 19:18:48 +0000
+Subject: [PATCH 105/162] airoha: an7563: Xiaomi BE5000: routing offload on by
+ default on a router
+
+Without the firewall flowtable every Wi-Fi <-> WAN frame goes NPU -> Linux
+-> QDMA: Wi-Fi upload tops out at ~150-300 Mbit/s and, under that load, the
+frame engine stalls until a reboot (users saw upload ~150 and drops every
+day or two). With software and hardware offload the same test runs at
+~1.1 Gbit/s upload and ~1.7 Gbit/s download with the CPU idle and no
+stall, IPv4 and IPv6, PPPoE included.
+
+Turn both on at first boot when the router has a wan and the owner has not
+set the option, once (marker in an7552-npu.settings.offload_default).
+---
+ .../15_xiaomi-be5000-flow-offload             | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/15_xiaomi-be5000-flow-offload
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/15_xiaomi-be5000-flow-offload b/target/linux/airoha/an7563/base-files/etc/uci-defaults/15_xiaomi-be5000-flow-offload
+new file mode 100644
+index 0000000000..1946693de4
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/15_xiaomi-be5000-flow-offload
+@@ -0,0 +1,19 @@
++. /lib/functions.sh
++
++# Routing offload: Wi-Fi <-> WAN goes through the PPE instead of the CPU.
++# The CPU path forwards only ~150-300 Mbit/s of Wi-Fi upload, and under that
++# load the frame engine stalls until a reboot. Only on a router (an access
++# point has no wan) and only once, so that a later choice in LuCI stays.
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++[ "$(uci -q get an7552-npu.settings.offload_default)" = 1 ] && exit 0
++uci -q get network.wan >/dev/null || exit 0
++if [ -z "$(uci -q get firewall.@defaults[0].flow_offloading)" ]; then
++	uci set firewall.@defaults[0].flow_offloading=1
++	uci set firewall.@defaults[0].flow_offloading_hw=1
++	uci commit firewall
++fi
++if uci -q get an7552-npu.settings >/dev/null; then
++	uci set an7552-npu.settings.offload_default=1
++	uci commit an7552-npu
++fi
++exit 0
+-- 
+2.47.3
+

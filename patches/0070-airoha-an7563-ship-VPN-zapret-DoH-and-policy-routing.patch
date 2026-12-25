@@ -1,0 +1,53 @@
+From fb83c048d8201854cea851d678d1f604b986bf91 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 18:03:02 +0000
+Subject: [PATCH 070/162] airoha: an7563: ship VPN, zapret, DoH and policy
+ routing on Xiaomi BE5000
+
+Add the AmneziaWG (awg-openwrt) and zapret (zapret-openwrt) feeds, pinned
+to a commit, and install on the Xiaomi BE5000:
+
+- AmneziaWG 3.1: kmod-amneziawg, amneziawg-tools, luci-proto-amneziawg;
+- Xray from the Amnezia fork (amnezia-xray-core);
+- zapret with luci-app-zapret;
+- https-dns-proxy for DNS over HTTPS and pbr for routing domains and
+  addresses to a tunnel, with their LuCI apps.
+
+The image grows from 12.6 to 21.0 MiB of the 24 MiB firmware partition.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ feeds.conf.default                  | 2 ++
+ target/linux/airoha/image/an7563.mk | 6 +++++-
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/feeds.conf.default b/feeds.conf.default
+index 05f5c8c47c..e71a5f8552 100644
+--- a/feeds.conf.default
++++ b/feeds.conf.default
+@@ -6,3 +6,5 @@ src-git video https://github.com/openwrt/video.git
+ #src-git targets https://github.com/openwrt/targets.git
+ #src-git oldpackages http://git.openwrt.org/packages.git
+ #src-link custom /usr/src/openwrt/custom-feed
++src-git awg https://github.com/Slava-Shchipunov/awg-openwrt.git^03b62269e2edc168504f057cffaafda11b25ed92
++src-git zapret https://github.com/remittor/zapret-openwrt.git^1b04a87558ec7965bfed0ef7fb557997872dd699
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index 1fc399f61d..a7a9527961 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -22,7 +22,11 @@ define Device/xiaomi_be5000
+   DEVICE_MODEL := BE5000
+   DEVICE_DTS := an7563-xiaomi-be5000
+   DEVICE_PACKAGES := an7552-npu-firmware kmod-phy-airoha-en8811h \
+-	kmod-mt7996e kmod-mt7992-23-firmware wpad-mbedtls iw nand-utils
++	kmod-mt7996e kmod-mt7992-23-firmware wpad-mbedtls iw nand-utils \
++	kmod-amneziawg amneziawg-tools luci-proto-amneziawg \
++	luci-i18n-amneziawg-ru zapret luci-app-zapret \
++	https-dns-proxy luci-app-https-dns-proxy luci-i18n-https-dns-proxy-ru \
++	pbr luci-app-pbr luci-i18n-pbr-ru amnezia-xray-core
+   KERNEL_LOADADDR := 0x80088000
+   IMAGE_SIZE := 24576k
+   IMAGE/sysupgrade.bin := append-kernel | pad-to 128k | append-rootfs | \
+-- 
+2.47.3
+

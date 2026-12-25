@@ -1,0 +1,177 @@
+From 31cb8be10625b39d7b1aa1c099f51e0ffd105a71 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 22 Nov 2026 08:55:28 +0000
+Subject: [PATCH 130/162] bridger: keep only what upstream lacks in the local
+ patches
+
+bridger 2026-09-18 already propagates netlink errors and no longer adds a
+member twice to its bridge list. Keep the ACK wait loop and the flow
+invalidation across the whole bridge FDB.
+---
+ .../100-propagate-netlink-errors.patch        | 54 ++++---------------
+ .../101-invalidate-bridge-policy-flows.patch  | 24 +--------
+ 2 files changed, 12 insertions(+), 66 deletions(-)
+
+diff --git a/package/network/services/bridger/patches/100-propagate-netlink-errors.patch b/package/network/services/bridger/patches/100-propagate-netlink-errors.patch
+index e8f7c5b4d6..0de7a81a0e 100644
+--- a/package/network/services/bridger/patches/100-propagate-netlink-errors.patch
++++ b/package/network/services/bridger/patches/100-propagate-netlink-errors.patch
+@@ -1,18 +1,15 @@
+ From: Iscle <albertiscle9@gmail.com>
+-Subject: [PATCH] bridger: wait for command acknowledgements and propagate errors
++Subject: [PATCH] bridger: wait for command acknowledgements
+ 
+ A filter query can return its data before the acknowledgement. Keep
+ receiving until the ACK arrives so the next command does not consume a
+-stale response. Propagate kernel errors instead of treating a rejected
+-rule as installed, allowing the DSA conduit fallback to run.
+-
+-Use libnl error strings for libnl return values.
++stale response.
+ 
+ Signed-off-by: Iscle <albertiscle9@gmail.com>
+ ---
+ --- a/nl.c
+ +++ b/nl.c
+-@@ -29,6 +29,33 @@
++@@ -30,6 +30,33 @@
+  static bool ignore_errors;
+  static bool recv_idle;
+  
+@@ -46,7 +43,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  static int offload_handle_cmp(const void *k1, const void *k2, void *ptr)
+  {
+  	uint32_t v1 = (uint32_t)(uintptr_t)k1;
+-@@ -546,7 +573,7 @@
++@@ -669,7 +696,7 @@
+  	nl_send_auto_complete(cmd_sock, msg);
+  	nlmsg_free(msg);
+  	ignore_errors = true;
+@@ -55,7 +52,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	ignore_errors = false;
+  }
+  
+-@@ -595,7 +622,7 @@
++@@ -718,7 +745,7 @@
+  	nl_send_auto_complete(cmd_sock, msg);
+  	nlmsg_free(msg);
+  	ignore_errors = true;
+@@ -64,7 +61,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	ignore_errors = false;
+  }
+  
+-@@ -748,7 +775,7 @@
++@@ -871,7 +898,7 @@
+  	nl_send_auto_complete(cmd_sock, msg);
+  	nlmsg_free(msg);
+  
+@@ -73,17 +70,8 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  }
+  
+  int bridger_nl_flow_offload_add(struct bridger_flow *flow)
+-@@ -766,7 +793,7 @@
+- 	for (dev = flow->fdb_in->dev; dev; dev = dev->offload_dev) {
+- 		ifindex = device_ifindex(dev);
+- 		ret = __bridger_nl_flow_offload_add(flow, dev);
+--		D("Add flow on %s: %s\n", dev->ifname, ret ? strerror(-ret) : "Success");
+-+		D("Add flow on %s: %s\n", dev->ifname, ret ? nl_geterror(ret) : "Success");
+- 		if (!ret)
+- 			break;
+- 	}
+-@@ -803,7 +830,7 @@
+- 	msg = bridger_nl_flow_offload_msg(flow, flow->offload_ifindex, RTM_GETTFILTER);
++@@ -941,7 +968,7 @@
++ 	nlmsg_append(msg, &tcmsg, sizeof(tcmsg), NLMSG_ALIGNTO);
+  	nl_send_auto_complete(cmd_sock, msg);
+  	nlmsg_free(msg);
+ -	nl_wait_for_ack(cmd_sock);
+@@ -91,7 +79,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  }
+  
+  void bridger_nl_flow_offload_del(struct bridger_flow *flow)
+-@@ -825,7 +852,7 @@
++@@ -963,7 +990,7 @@
+  	nlmsg_free(msg);
+  
+  	ignore_errors = true;
+@@ -100,7 +88,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	ignore_errors = false;
+  
+  	flow->offload_packets = 0;
+-@@ -878,7 +905,7 @@
++@@ -1016,7 +1043,7 @@
+  
+  	f->updated = true;
+  
+@@ -109,25 +97,3 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	if (ret)
+  		D("Failed to refresh fdb entry %s vid=%d @%s ret=%d\n",
+  		  format_macaddr(f->key.addr), f->key.vlan, f->dev->ifname, ret);
+-@@ -898,10 +925,10 @@
+- 	const char *errstr = "(unknown)";
+- 
+- 	if (ignore_errors)
+--		return NL_SKIP;
+-+		return NL_STOP;
+- 
+- 	if (!(nlh->nlmsg_flags & NLM_F_ACK_TLVS))
+--		return NL_SKIP;
+-+		return NL_STOP;
+- 
+- 	if (!(nlh->nlmsg_flags & NLM_F_CAPPED))
+- 		ack_len += err->msg.nlmsg_len - sizeof(*nlh);
+-@@ -915,7 +942,7 @@
+- 
+- 	D("Netlink error(%d): %s\n", err->error, errstr);
+- 
+--	return NL_SKIP;
+-+	return NL_STOP;
+- }
+- 
+- struct nl_sock *
+diff --git a/package/network/services/bridger/patches/101-invalidate-bridge-policy-flows.patch b/package/network/services/bridger/patches/101-invalidate-bridge-policy-flows.patch
+index 7cee679595..de992a3812 100644
+--- a/package/network/services/bridger/patches/101-invalidate-bridge-policy-flows.patch
++++ b/package/network/services/bridger/patches/101-invalidate-bridge-policy-flows.patch
+@@ -5,14 +5,11 @@ Bridge VLAN filtering and protocol changes affect every member port.
+ Clear flows throughout the bridge FDB when updating the bridge device,
+ including flows between ports that are not attached to its own FDB list.
+ 
+-Do not insert an existing member into the same list again when its
+-master has not changed.
+-
+ Signed-off-by: Iscle <albertiscle9@gmail.com>
+ ---
+ --- a/device.c
+ +++ b/device.c
+-@@ -246,6 +246,10 @@
++@@ -247,6 +247,10 @@ void device_clear_flows(struct device *d
+  
+  	list_for_each_entry(f, &dev->fdb_entries, dev_list)
+  		fdb_clear_flows(f);
+@@ -22,21 +19,4 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+ +			fdb_clear_flows(f);
+  }
+  
+- void device_free(struct device *dev)
+-@@ -314,12 +318,10 @@
+- 			list_del_init(&dev->member_list);
+- 	}
+- 
+--	if (master) {
+--		if (master->br)
+--			list_add_tail(&dev->member_list, &master->br->members);
+--		else
+--			master = NULL;
+--	}
+-+	if (master && !master->br)
+-+		master = NULL;
+-+	if (master && dev->master != master)
+-+		list_add_tail(&dev->member_list, &master->br->members);
+- 
+- 	if (dev->master != master)
+- 		D("Set device %s master to %s\n", dev->ifname,
++ void device_clear_vlan_flows(struct device *dev, int vid)
+-- 
+2.47.3
+

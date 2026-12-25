@@ -1,0 +1,182 @@
+From 76c64788dc2e5ffccfae5dfc4294564c371d9340 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Thu, 22 Oct 2026 14:06:53 +0000
+Subject: [PATCH 086/162] luci-app-be5000-temp: show CPU, SoC and Wi-Fi
+ temperatures
+
+Adds a status overview block with the two SoC thermal zones and the
+mt7996 Wi-Fi chip sensor, and ships it in both BE5000 images.
+---
+ .../config/luci-app-be5000-temp/Makefile      | 17 ++++++
+ .../view/status/include/15_temperature.js     | 52 +++++++++++++++++++
+ .../luci-app-be5000-temp/po/ru/be5000-temp.po | 16 ++++++
+ .../po/templates/be5000-temp.pot              | 15 ++++++
+ .../rpcd/acl.d/luci-app-be5000-temp.json      | 15 ++++++
+ target/linux/airoha/image/an7563.mk           |  1 +
+ 6 files changed, 116 insertions(+)
+ create mode 100644 package/network/config/luci-app-be5000-temp/Makefile
+ create mode 100644 package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
+ create mode 100644 package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json
+
+diff --git a/package/network/config/luci-app-be5000-temp/Makefile b/package/network/config/luci-app-be5000-temp/Makefile
+new file mode 100644
+index 0000000000..6ccbf89e2f
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/Makefile
+@@ -0,0 +1,17 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++include $(TOPDIR)/rules.mk
++
++PKG_NAME:=luci-app-be5000-temp
++PKG_VERSION:=1
++PKG_RELEASE:=2
++PKG_LICENSE:=GPL-2.0-only
++
++LUCI_TITLE:=LuCI temperature status for the Xiaomi BE5000
++LUCI_DESCRIPTION:=Shows the CPU, SoC and Wi-Fi temperatures on the status page
++LUCI_DEPENDS:=+luci-base
++LUCI_PKGARCH:=all
++
++include $(TOPDIR)/feeds/luci/luci.mk
++
++# call BuildPackage - OpenWrt buildroot signature
+diff --git a/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js b/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js
+new file mode 100644
+index 0000000000..a8cf7617ee
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js
+@@ -0,0 +1,52 @@
++'use strict';
++'require baseclass';
++'require fs';
++
++const thermal = [
++	[ _('CPU'), '/sys/class/thermal/thermal_zone0/temp' ],
++	[ _('SoC'), '/sys/class/thermal/thermal_zone1/temp' ]
++];
++
++/* both bands report the temperature of the same Wi-Fi chip; rpcd checks
++ * the ACL against both these links and their resolved /sys/devices path
++ */
++const hwmon = [ 0, 1, 2, 3 ].map(i => '/sys/class/hwmon/hwmon%d/'.format(i));
++
++function read(path) {
++	return L.resolveDefault(fs.read(path), null);
++}
++
++return baseclass.extend({
++	title: _('Temperature'),
++
++	load: function() {
++		return Promise.all([
++			Promise.all(thermal.map(s => read(s[1]))),
++			Promise.all(hwmon.map(d => Promise.all([ read(d + 'name'), read(d + 'temp1_input') ])))
++		]);
++	},
++
++	render: function(data) {
++		const rows = thermal.map((s, i) => [ s[0], data[0][i] ]);
++		const wifi = data[1].find(h => h[0] && h[0].indexOf('mt7996') == 0 && h[1]);
++
++		if (wifi)
++			rows.push([ _('Wi-Fi'), wifi[1] ]);
++
++		const table = E('table', { 'class': 'table' });
++
++		rows.forEach(function(r) {
++			const t = parseInt(r[1]);
++
++			if (isNaN(t))
++				return;
++
++			table.appendChild(E('tr', { 'class': 'tr' }, [
++				E('td', { 'class': 'td left', 'width': '33%' }, [ r[0] ]),
++				E('td', { 'class': 'td left' }, [ '%.1f °C'.format(t / 1000) ])
++			]));
++		});
++
++		return table;
++	}
++});
+diff --git a/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
+new file mode 100644
+index 0000000000..6d0c77b8a2
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
+@@ -0,0 +1,16 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: ru\n"
++
++msgid "CPU"
++msgstr "Процессор"
++
++msgid "SoC"
++msgstr "Чип"
++
++msgid "Temperature"
++msgstr "Температура"
++
++msgid "Wi-Fi"
++msgstr "Wi-Fi"
+diff --git a/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot b/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
+new file mode 100644
+index 0000000000..563fbb4ca9
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
+@@ -0,0 +1,15 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++
++msgid "CPU"
++msgstr ""
++
++msgid "SoC"
++msgstr ""
++
++msgid "Temperature"
++msgstr ""
++
++msgid "Wi-Fi"
++msgstr ""
+diff --git a/package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json b/package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json
+new file mode 100644
+index 0000000000..e5ecb434e2
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json
+@@ -0,0 +1,15 @@
++{
++	"luci-app-be5000-temp": {
++		"description": "Grant access to the temperature sensors",
++		"read": {
++			"file": {
++				"/sys/class/thermal/thermal_zone*/temp": [ "read" ],
++				"/sys/class/hwmon/hwmon*/name": [ "read" ],
++				"/sys/class/hwmon/hwmon*/temp1_input": [ "read" ],
++				"/sys/devices/virtual/thermal/thermal_zone*/temp": [ "read" ],
++				"/sys/devices/platform/soc/*/ieee80211/phy*/hwmon*/name": [ "read" ],
++				"/sys/devices/platform/soc/*/ieee80211/phy*/hwmon*/temp1_input": [ "read" ]
++			}
++		}
++	}
++}
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index 00490b33bc..ea671bf5b1 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -27,6 +27,7 @@ define Device/xiaomi_be5000
+   DEVICE_PACKAGES := an7552-npu-firmware kmod-phy-airoha-en8811h \
+ 	kmod-mt7996e kmod-mt7992-23-firmware wpad-mbedtls iw nand-utils \
+ 	luci-app-an7552-npu luci-i18n-an7552-npu-ru \
++	luci-app-be5000-temp luci-i18n-be5000-temp-ru \
+ 	$(foreach lang,$(XIAOMI_BE5000_LUCI_LANGS),luci-i18n-base-$(lang) \
+ 		luci-i18n-firewall-$(lang) luci-i18n-package-manager-$(lang))
+   KERNEL_LOADADDR := 0x80088000
+-- 
+2.47.3
+

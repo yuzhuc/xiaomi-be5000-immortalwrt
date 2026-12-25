@@ -1,0 +1,3813 @@
+From e8ea22426310d0181e72747feb21973f914e8d84 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 17 Oct 2026 18:54:11 +0000
+Subject: [PATCH 058/162] an7552-npu-firmware: take the simplified firmware of
+ the iscle PR (v4)
+
+Replace the first-revision firmware with the one of the fourth revision
+of the series submitted to iscle/openwrt (PR #2):
+
+- dropped as neutral on the device: the PPE completion split, the refill
+  gate, the boot probe with the single-core fallback of the upload split,
+  the #ifndef override knobs and the SUBPROF sub-profile (PROF=1 stays);
+- the receive path functions are kept out of line: without the fallback
+  each has one caller and GCC otherwise inlines them all into the loop,
+  which costs about 5% of upload;
+- one loop per core, the download path out of line;
+- the text is laid out per core: core 0 functions, core 1 functions,
+  then the cold code.
+
+Same firmware ABI. Upload on par with the first revision in the 8-stream
+bench (1572 vs 1573 Mbit/s), the best upload seen in OpenSpeedTest; the
+image firmware is 14412 bytes instead of 18972.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../firmware/an7552-npu-firmware/src/Makefile |  23 +-
+ .../an7552-npu-firmware/src/README.md         |  57 +-
+ .../an7552-npu-firmware/src/an7552.ld         |  21 +-
+ .../firmware/an7552-npu-firmware/src/main.c   | 174 +++---
+ .../an7552-npu-firmware/src/native-tx.c.inc   |  34 +-
+ .../an7552-npu-firmware/src/pkt-view.h        |   2 +-
+ .../firmware/an7552-npu-firmware/src/pn.c.inc |  15 +-
+ .../an7552-npu-firmware/src/ppe-split.c.inc   | 299 ----------
+ .../an7552-npu-firmware/src/ppe.c.inc         |  49 +-
+ .../an7552-npu-firmware/src/prof-sub.h        |  66 ---
+ .../firmware/an7552-npu-firmware/src/prof.h   | 127 +----
+ .../an7552-npu-firmware/src/rro.c.inc         | 353 +-----------
+ .../an7552-npu-firmware/src/rx-parse.h        |   2 +-
+ .../an7552-npu-firmware/src/rx-security.c.inc |   2 +-
+ .../src/tests/mutate-upsplit.py               |   2 +-
+ .../an7552-npu-firmware/src/tests/ppe-cache.c |  13 +-
+ .../an7552-npu-firmware/src/tests/ppe-split.c | 513 ------------------
+ .../an7552-npu-firmware/src/tests/rx-batch.c  | 358 ------------
+ .../src/tests/rx-ownership.c                  |  34 +-
+ .../an7552-npu-firmware/src/tests/rx-refill.c | 217 --------
+ .../an7552-npu-firmware/src/tests/txfree.c    |  44 +-
+ .../an7552-npu-firmware/src/tests/up-pipe.c   |  19 +-
+ .../an7552-npu-firmware/src/tests/up-split.c  | 117 ++--
+ .../an7552-npu-firmware/src/tx-pool.c.inc     |   2 -
+ .../an7552-npu-firmware/src/upsplit.c.inc     | 230 ++------
+ 25 files changed, 395 insertions(+), 2378 deletions(-)
+ delete mode 100644 package/firmware/an7552-npu-firmware/src/ppe-split.c.inc
+ delete mode 100644 package/firmware/an7552-npu-firmware/src/prof-sub.h
+ delete mode 100644 package/firmware/an7552-npu-firmware/src/tests/ppe-split.c
+ delete mode 100644 package/firmware/an7552-npu-firmware/src/tests/rx-batch.c
+ delete mode 100644 package/firmware/an7552-npu-firmware/src/tests/rx-refill.c
+
+diff --git a/package/firmware/an7552-npu-firmware/src/Makefile b/package/firmware/an7552-npu-firmware/src/Makefile
+index aeba59a836..60091f513f 100644
+--- a/package/firmware/an7552-npu-firmware/src/Makefile
++++ b/package/firmware/an7552-npu-firmware/src/Makefile
+@@ -16,24 +16,17 @@ CFLAGS := $(COMPILER_FLAGS) -march=rv32imc_zicsr_zifencei \
+ 	-ffile-prefix-map=$(CURDIR)=. -O2 -g \
+ 	-Wall -Wextra -Werror -ffunction-sections -fdata-sections
+ 
+-ifeq ($(SUBPROF),1)
+-PROF := 1
+-CFLAGS += -DNPU_SUBPROF
+-endif
++# PROF=1: cycle profile in the debugfs status rows 280: and 2c0: (prof.h).
+ ifeq ($(PROF),1)
+ CFLAGS += -DNPU_PROF
+ endif
+-# UPSPLIT=0: keep the single-core upload path (no boot probe).
+-ifeq ($(UPSPLIT),0)
+-CFLAGS += -DUP_SPLIT_ENABLE=0
+-endif
+ 
+ all: build/an7552.bin
+ 
+ build:
+ 	mkdir -p $@
+ 
+-build/%.o: %.c protocol.h firmware-abi.h native-tx.c.inc station.c.inc tdma.c.inc tx-pool.c.inc txfree.c.inc rro.c.inc ppe.c.inc ppe-split.c.inc upsplit.c.inc pn.c.inc pn-cache.h rx-security.c.inc rx-parse.h pkt-view.h prof.h prof-sub.h | build
++build/%.o: %.c protocol.h firmware-abi.h native-tx.c.inc station.c.inc tdma.c.inc tx-pool.c.inc txfree.c.inc rro.c.inc ppe.c.inc upsplit.c.inc pn.c.inc pn-cache.h rx-security.c.inc rx-parse.h pkt-view.h prof.h | build
+ 	$(CC) $(CFLAGS) -c $< -o $@
+ 
+ build/start.o: start.S firmware-abi.h | build
+@@ -46,10 +39,13 @@ build/an7552.elf: build/start.o build/main.o an7552.ld
+ build/an7552.bin: build/an7552.elf
+ 	$(OBJCOPY) -O binary $< $@
+ 
+-.PHONY: all
++clean:
++	rm -rf build
++
++.PHONY: all clean
+ 
+ HOSTCC ?= cc
+-TESTS := pn pn-cache rx-batch rx-ownership rx-refill rx-parse station-frame txfree tx-pool ppe-cache ppe-split up-pipe up-split
++TESTS := pn pn-cache rx-ownership rx-parse station-frame txfree tx-pool ppe-cache up-pipe up-split
+ 
+ build/test-%: tests/%.c $(wildcard *.h *.c.inc) | build
+ 	$(HOSTCC) -O2 -Wall -Wextra -Werror -pthread $< -o $@
+@@ -57,11 +53,8 @@ build/test-%: tests/%.c $(wildcard *.h *.c.inc) | build
+ check: $(addprefix build/test-,$(TESTS))
+ 	@set -e; for test in $^; do $$test; done
+ 
+-.PHONY: check
+-
+ # Mutation check of the upload pipeline tests (each mutant must fail).
+ mutate:
+ 	python3 tests/mutate-upsplit.py
+ 
+-.PHONY: mutate
+-
++.PHONY: check mutate
+diff --git a/package/firmware/an7552-npu-firmware/src/README.md b/package/firmware/an7552-npu-firmware/src/README.md
+index 9d3ea4a339..a9e7bd602b 100644
+--- a/package/firmware/an7552-npu-firmware/src/README.md
++++ b/package/firmware/an7552-npu-firmware/src/README.md
+@@ -9,16 +9,44 @@ The OpenWrt package builds the bare-metal RISC-V toolchain and installs
+ `/lib/firmware/airoha/an7552.bin`. No network settings, credentials,
+ regulatory country, device MAC address or calibration data are compiled in.
+ 
+-For a standalone build:
++## Building
+ 
+ ```
+-make CROSS_COMPILE=/path/to/riscv32-unknown-elf-
+-make check
++make CROSS_COMPILE=/path/to/riscv32-unknown-elf-   # GCC, as the package does
++make                                               # clang and lld (LLVM=/usr/bin)
++make PROF=1 CROSS_COMPILE=...                      # cycle profile, see below
++make check                                         # host tests
++make mutate                                        # mutation check of the pipeline tests
++make clean
+ ```
+ 
+-The host tests exercise replay counters, packet classification, receive
+-buffer ownership, station frame validation and transmit completion parsing.
+-They use Linux virtual-memory mappings to simulate the reserved workspace.
++Without `CROSS_COMPILE` the Makefile falls back to `$(LLVM)/clang` with
++`--target=riscv32-unknown-elf` and `ld.lld`. Both compilers must build the
++image; the package uses the GCC toolchain from `riscv32-elf-gcc/host`.
++
++`PROF=1` adds a cycle profile (`prof.h`) that publishes per-section cycle
++counts in the debugfs status rows `280:` (core 0) and `2c0:` (core 1). It is
++not built by default.
++
++The host tests (`tests/`, built with `HOSTCC`, default `cc`) use Linux
++virtual-memory mappings at the NPU addresses to simulate the reserved
++workspace:
++
++| test | covers |
++| --- | --- |
++| `pn` | replay counters: duplicate, carry, TID isolation, key revocation and reset, command ordering |
++| `pn-cache` | the batch PN cache gives the results and final table of the uncached checks |
++| `rx-ownership` | receive copy, token translation, buffer recycling, refill, empty ring, PPE returns |
++| `rx-parse` | fast-path classifier: cipher, error, fragment and control exclusions, truncation |
++| `station-frame` | station frame validation: data, EAPOL, VLAN, nested VLAN, truncated headers |
++| `txfree` | TXFREE event parsing, host/direct tokens, double completion, the ring copy, no PCIe read for an empty slot |
++| `tx-pool` | TDMA ring, buffer pool and radio model: buffer ownership and conservation, refill order, in-flight above the ring size, drops, completion, teardown and restart, a TDMA that ignores the CPU index, a radio ring shared with host frames |
++| `ppe-cache` | the PPE index cache re-reads only when the ring looks full and never overruns |
++| `up-pipe` | the upload pipeline on one thread, with an ordering contract on every head/tail store |
++| `up-split` | the upload pipeline across two harts with a weak-memory model: delivery, back-pressure, key and station changes, RRO stop/restart, buffer conservation |
++
++`make mutate` (`tests/mutate-upsplit.py`) breaks one rule of `upsplit.c.inc`
++at a time and requires `up-pipe` or `up-split` to fail for every mutant.
+ 
+ ## Interface
+ 
+@@ -28,12 +56,17 @@ and each core's runtime ABI announcement before enabling packet queues.
+ `protocol.h` defines the shared-memory regions and queue sizes. The device
+ tree must reserve the firmware workspace and packet buffers before boot.
+ 
+-Core 0 submits Wi-Fi transmit descriptors and processes transmit completion.
+-The receive path is a two-stage pipeline (`upsplit.c.inc`): core 0 reads the
+-reordered receive descriptors, runs the replay checks and parses frames; core
+-1 checks buffer state and station identity, feeds the Ethernet PPE or Linux,
+-and owns every receive buffer. If the boot probe finds that the two cores do
+-not share the record memory, core 1 runs the whole receive path.
++Each core runs its own loop (`core0_loop()` and `core1_loop()` in `main.c`);
++the park and station quiesce handshakes are checked at the top of every
++iteration.
++
++Core 0 owns the Ethernet to Wi-Fi direction: it consumes the TDMA ring and
++re-arms it from a buffer pool (`tx-pool.c.inc`), submits Wi-Fi transmit
++descriptors and processes transmit completion. The
++Wi-Fi to Ethernet direction is a two-stage pipeline (`upsplit.c.inc`): core
++0 reads the reordered receive descriptors, runs the replay checks and parses
++frames; core 1 checks buffer state and station identity, feeds the Ethernet
++PPE or Linux, pops the PPE return queue and owns every receive buffer.
+ Queue enable/active handshakes transfer ownership between Linux and the
+ firmware. A separate park handshake stops both cores before driver teardown
+ or a new firmware load. Cross-core state publication uses RISC-V fences.
+diff --git a/package/firmware/an7552-npu-firmware/src/an7552.ld b/package/firmware/an7552-npu-firmware/src/an7552.ld
+index d93bf2f2bc..9073b72b5e 100644
+--- a/package/firmware/an7552-npu-firmware/src/an7552.ld
++++ b/package/firmware/an7552-npu-firmware/src/an7552.ld
+@@ -9,7 +9,26 @@ MEMORY {
+ SECTIONS {
+ 	.fw_header : { __image_start = .; KEEP(*(.fw_header)) } > CODE
+ 	.init : { KEEP(*(.init)) } > CODE
+-	.text : { *(.text .text.*) } > CODE
++	/* Hot code of each core contiguous: core 0 first, then core 1, the
++	 * rest (boot, trap, park) last.
++	 */
++	.text : {
++		*(.text.core0_loop*)
++		*(.text.native_txfree*) *(.text.txfree_walk*) *(.text.tx_pool_publish*)
++		*(.text.pn_service_run*)
++		*(.text.native_up_front*) *(.text.up_front_one*)
++		*(.text.native_rx_security_view*) *(.text.rx_parse_view*)
++		*(.text.pv_get32*) *(.text.pv_byte*) *(.text.pv_word*)
++		*(.text.native_transmit*) *(.text.native_download*)
++		*(.text.native_forward_ring*) *(.text.tx_pool_arm*)
++		*(.text.core1_loop*)
++		*(.text.native_ppe_service*) *(.text.native_ppe_pop*)
++		*(.text.native_up_back*) *(.text.up_back_one*) *(.text.up_back_flush*)
++		*(.text.native_ppe_queue*) *(.text.rx_deliver_words*)
++		*(.text.native_rx_refill*) *(.text.native_rx_release*)
++		*(.text.pn_compare*) *(.text.st_load*) *(.text.up_quiet*)
++		*(.text .text.*)
++	} > CODE
+ 	.rodata : { *(.rodata .rodata.*) } > CODE
+ 	__image_size = . - __image_start;
+ 	__entry_offset = _start - __image_start;
+diff --git a/package/firmware/an7552-npu-firmware/src/main.c b/package/firmware/an7552-npu-firmware/src/main.c
+index 7073f417e6..53ae77b014 100644
+--- a/package/firmware/an7552-npu-firmware/src/main.c
++++ b/package/firmware/an7552-npu-firmware/src/main.c
+@@ -26,16 +26,98 @@ static uint32_t read32(uint32_t address)
+ #include "upsplit.c.inc"
+ #include "prof.h"
+ 
+-void firmware_main(uint32_t core)
++/* Park request from Linux: acknowledge and stop for good. */
++static void park_check(uint32_t core)
+ {
+-	volatile uint32_t *state =
+-		(void *)(uintptr_t)(AN7552_NPU_BASE + core * AN7552_STRIDE);
++	if (!read32(AN7552_NPU_BASE + AN7552_PARK_CONTROL))
++		return;
++	barrier();
++	*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE + AN7552_PARK_ACK +
++					  core * 4) = AN7552_PARK_MAGIC;
++	barrier();
++	for (;;)
++		__asm__ volatile("wfi");
++}
++
++/* Station quiesce handshake: acknowledge at word 'ack' (4: core 0, 8: core
++ * 1) and return nonzero while Linux holds the station table.
++ */
++static uint32_t station_quiesced(uint32_t ack)
++{
++	volatile uint32_t *control = (void *)(uintptr_t)(AN7552_NPU_BASE +
++							  AN7552_STATION_CONTROL);
++	uint32_t busy = control[0] != 0;
++
++	if (busy)
++		barrier();
++	control[ack / 4] = busy;
++	return busy;
++}
++
++/* Core 1: back half of the Wi-Fi -> Ethernet direction (buffer ownership,
++ * PPE input, delivery to Linux, refill) and PPE return pops.
++ */
++__attribute__((noinline, noreturn)) static void core1_loop(volatile uint32_t *state)
++{
++	uint32_t heartbeat = 0;
++
++	PROF_DECLARE(prof, 1);
++	for (;;) {
++		PROF_TICK(prof, 1);
++		park_check(1);
++		state[1] = ++heartbeat;
++		PROF(prof, 2, native_ppe_service());
++		if (station_quiesced(8))
++			continue;
++		PROF(prof, 3, native_up_back());
++	}
++}
++
++/* Core 0: front half of the Wi-Fi -> Ethernet direction and the whole
++ * Ethernet -> Wi-Fi direction.
++ */
++__attribute__((noinline, noreturn)) static void core0_loop(volatile uint32_t *state)
++{
++	/* TDMA status words 5..14 keep their Linux-visible home in the core 1
++	 * block; core 1 itself writes only words 0..4 there.
++	 */
+ 	volatile uint32_t *tdma_state =
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_STRIDE);
+-	uint32_t heartbeat = 0, split;
++	uint32_t heartbeat = 0;
+ 	struct tx_band download[2] = { { 0 } };
+ 	struct up_front upload = { 0 };
+ 
++	PROF_DECLARE(prof, 0);
++	for (;;) {
++		PROF_TICK(prof, 0);
++		park_check(0);
++		state[1] = ++heartbeat;
++		PROF(prof, 1, native_txfree(0); native_txfree(1));
++		/* Replay service, then at most UP_FRONT_BUDGET upload frames,
++		 * then download. The front half never reads the station
++		 * table, so it also runs during a station quiesce and an RRO
++		 * stop never waits on that.
++		 */
++		PROF(prof, 6, up_pn_service());
++		PROF(prof, 5, native_up_front(&upload));
++		if (station_quiesced(4))
++			continue;
++		PROF(prof, 2, native_transmit(0); native_transmit(1));
++		/* TDMA ingress, direct transmit and completion reclaim. With
++		 * forwarding the TDMA ring is consumed by native_forward_ring()
++		 * and re-armed from the buffer pool.
++		 */
++		for (uint32_t band = 0; band < 2; band++)
++			PROF(prof, 3,
++			     native_download(tdma_state, &download[band], band));
++	}
++}
++
++void firmware_main(uint32_t core)
++{
++	volatile uint32_t *state =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + core * AN7552_STRIDE);
++
+ 	state[1] = 0;
+ 	state[2] = 0;
+ 	state[3] = 0;
+@@ -45,86 +127,10 @@ void firmware_main(uint32_t core)
+ 		AN7552_FW_ABI_VERSION;
+ 	if (!core)
+ 		tx_pool_boot();
+-	ppe_split_boot(core);
+-	/* Upload pipeline (upsplit.c.inc) if both cores share its memory. */
+-	split = up_boot(core);
++	up_init(core);
+ 	barrier();
+ 	state[0] = AN7552_MAGIC;
+-	PROF_DECLARE(prof, core);
+-	for (;;) {
+-		PROF_TICK(prof, core);
+-		if (read32(AN7552_NPU_BASE + AN7552_PARK_CONTROL)) {
+-			barrier();
+-			*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
+-							  AN7552_PARK_ACK +
+-							  core * 4) =
+-				AN7552_PARK_MAGIC;
+-			barrier();
+-			for (;;)
+-				__asm__ volatile("wfi");
+-		}
+-		state[1] = ++heartbeat;
+-		if (core) {
+-			if (!split) {
+-				PROF(prof, 1, native_pn_service());
+-				PROF(prof, 2, native_ppe_service());
+-			} else {
+-				PROF(prof, 2, up_ppe_service());
+-			}
+-			if (read32(AN7552_NPU_BASE + AN7552_STATION_CONTROL)) {
+-				barrier();
+-				*(volatile uint32_t
+-					  *)(uintptr_t)(AN7552_NPU_BASE +
+-							AN7552_STATION_CONTROL +
+-							8) = 1;
+-				continue;
+-			}
+-			*(volatile uint32_t
+-				  *)(uintptr_t)(AN7552_NPU_BASE +
+-						AN7552_STATION_CONTROL + 8) = 0;
+-			/* Single-core mode: core 1 owns the whole Wi-Fi -> Ethernet
+-			 * direction. Pipeline mode: the back half of it.
+-			 */
+-			if (split)
+-				PROF(prof, 3, native_up_back());
+-			else
+-				PROF(prof, 3, native_rro_receive());
+-			continue;
+-		}
+-		PROF(prof, 1, native_txfree(0); native_txfree(1));
+-		/* PPE return pops for core 1 (ppe-split.c.inc). Before the
+-		 * station quiesce so that a PPE stop never waits on it.
+-		 */
+-		if (!split || !UP_POP_CORE)
+-			PROF(prof, 3, native_ppe_pop());
+-		if (split) {
+-			/* Upload front half: replay service, then at most
+-			 * UP_FRONT_BUDGET frames, then download. It never reads
+-			 * the station table, so it also runs during a station
+-			 * quiesce and an RRO stop never waits on that.
+-			 */
+-			PROF(prof, 6, up_pn_service());
+-			PROF(prof, 5, native_up_front(&upload));
+-		}
+-		if (read32(AN7552_NPU_BASE + AN7552_STATION_CONTROL)) {
+-			barrier();
+-			*(volatile uint32_t
+-				  *)(uintptr_t)(AN7552_NPU_BASE +
+-						AN7552_STATION_CONTROL + 4) = 1;
+-			continue;
+-		}
+-		*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
+-						  AN7552_STATION_CONTROL + 4) =
+-			0;
+-		PROF(prof, 2, native_transmit(0); native_transmit(1));
+-		/* Core 0 owns the whole Ethernet -> Wi-Fi direction: TDMA ingress,
+-		 * direct transmit and completion reclaim. With forwarding the
+-		 * TDMA ring is consumed by native_forward_ring() directly. The
+-		 * TDMA status words keep their Linux-visible home in the core 1
+-		 * block (offsets 5..14); core 1 only writes words 0..4 there.
+-		 */
+-		for (uint32_t band = 0; band < 2; band++)
+-			PROF(prof, 4,
+-			     native_download(tdma_state, &download[band], band));
+-	}
++	if (core)
++		core1_loop(state);
++	core0_loop(state);
+ }
+diff --git a/package/firmware/an7552-npu-firmware/src/native-tx.c.inc b/package/firmware/an7552-npu-firmware/src/native-tx.c.inc
+index 7421653606..7df7ad6d0b 100644
+--- a/package/firmware/an7552-npu-firmware/src/native-tx.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/native-tx.c.inc
+@@ -1,16 +1,3 @@
+-#include "prof-sub.h"
+-#ifndef TX_TXWI_FILL
+-/* Firmware TXP: TXD left zero for the radio to build. */
+-#define TX_TXWI_FILL(txwi, token, flags, info, packet, length)               \
+-	do {                                                                  \
+-		for (uint32_t i_ = 0; i_ < 19; i_++)                          \
+-			(txwi)[i_] = 0;                                       \
+-		(txwi)[8] = ((token) << 16) | (flags);                        \
+-		(txwi)[9] = (info);                                           \
+-		(txwi)[10] = (packet);                                        \
+-		(txwi)[16] = (length);                                        \
+-	} while (0)
+-#endif
+ /* Native mt76 host-ring consumer. Linux retains token completion ownership. */
+ static void native_transmit(uint32_t band)
+ {
+@@ -161,18 +148,12 @@ static void native_forward_ring(volatile uint32_t *tdma, struct tx_band *b,
+ 		next = (producer + 1) % AN7552_NATIVE_RING_COUNT;
+ 		if (next == radio) {
+ 			radio = read32(registers + 12);
+-			if (next == radio) {
+-				if (band)
+-					PSUB_COUNT(8);
++			if (next == radio)
+ 				break;
+-			}
+ 		}
+ 		if (!pool->free_tokens ||
+-		    pool->inflight[band] >= TX_INFLIGHT_CAP(band)) {
+-			if (band)
+-				PSUB_COUNT(9);
++		    pool->inflight[band] >= TX_INFLIGHT_CAP(band))
+ 			break;
+-		}
+ 		barrier();
+ 		length = control & 0xffff;
+ 		address = slot[2];
+@@ -225,9 +206,14 @@ static void native_forward_ring(volatile uint32_t *tdma, struct tx_band *b,
+ 		pool->token_buffer[token] = TX_TOKEN_VALID |
+ 					    (band ? TX_TOKEN_BAND : 0) | buffer;
+ 		pool->inflight[band]++;
++		/* Firmware TXP: the TXD is left zero for the radio to build. */
+ 		txwi = (void *)(uintptr_t)(AN7552_TXWI_NPU + token * 128);
+-		TX_TXWI_FILL(txwi, token, st4, meta | (wcid << 8) | (1U << 24),
+-			     address, length);
++		for (uint32_t i = 0; i < 19; i++)
++			txwi[i] = 0;
++		txwi[8] = (token << 16) | st4;
++		txwi[9] = meta | (wcid << 8) | (1U << 24);
++		txwi[10] = address;
++		txwi[16] = length;
+ 		descriptor = (void *)(uintptr_t)(ring + producer * 16);
+ 		descriptor[0] = AN7552_TXWI_HOST + token * 128;
+ 		descriptor[2] = address;
+@@ -279,7 +265,7 @@ refill:
+ /* Core 0, Ethernet -> Wi-Fi for one band: TDMA ingress, direct transmit and
+  * slot refill. Without forwarding the TDMA ring is re-armed in place.
+  */
+-static void native_download(volatile uint32_t *tdma, struct tx_band *b,
++__attribute__((noinline)) static void native_download(volatile uint32_t *tdma, struct tx_band *b,
+ 			    uint32_t band)
+ {
+ 	volatile uint32_t *forward =
+diff --git a/package/firmware/an7552-npu-firmware/src/pkt-view.h b/package/firmware/an7552-npu-firmware/src/pkt-view.h
+index a78569acf7..3e77bd9406 100644
+--- a/package/firmware/an7552-npu-firmware/src/pkt-view.h
++++ b/package/firmware/an7552-npu-firmware/src/pkt-view.h
+@@ -53,7 +53,7 @@ static inline uint32_t pv_byte(struct pkt_view *v, uint32_t offset)
+ 	return (pv_word(v, offset >> 2) >> ((offset & 3) * 8)) & 0xff;
+ }
+ 
+-static inline uint32_t pv_get32(struct pkt_view *v, uint32_t offset)
++__attribute__((noinline)) static uint32_t pv_get32(struct pkt_view *v, uint32_t offset)
+ {
+ 	uint32_t shift = (offset & 3) * 8;
+ 
+diff --git a/package/firmware/an7552-npu-firmware/src/pn.c.inc b/package/firmware/an7552-npu-firmware/src/pn.c.inc
+index 005c081497..1ac4af5982 100644
+--- a/package/firmware/an7552-npu-firmware/src/pn.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/pn.c.inc
+@@ -6,7 +6,7 @@ static volatile uint32_t *pn_entry(uint32_t wcid)
+ {
+ 	return (void *)(uintptr_t)(0x44110000 + wcid * 256);
+ }
+-/* Core 1 alone updates counters; both hardware and Linux use this operation. */
++/* One core alone updates counters; both hardware and Linux use this operation. */
+ static uint32_t pn_compare(uint32_t wcid, uint32_t tid, uint32_t low,
+ 			   uint32_t high)
+ {
+@@ -26,12 +26,12 @@ static uint32_t pn_compare(uint32_t wcid, uint32_t tid, uint32_t low,
+ 	entry[40 + tid] = 0;
+ 	return 1;
+ }
+-/* epoch: with the upload pipeline (upsplit.c.inc) the replay table belongs
+- * to core 0, and core 1 may still forward frames that core 0 validated
+- * before this request. Key installs and snapshots bump the epoch before they
+- * touch the entry, so core 1 re-checks such frames against the entry.
++/* epoch: the replay table belongs to core 0 (upsplit.c.inc), and core 1 may
++ * still forward frames that core 0 validated before this request. Key
++ * installs and snapshots bump the epoch before they touch the entry, so
++ * core 1 re-checks such frames against the entry.
+  */
+-static void pn_service_run(volatile uint32_t *epoch)
++__attribute__((noinline)) static void pn_service_run(volatile uint32_t *epoch)
+ {
+ 	volatile uint32_t *q =
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + PN_CONTROL);
+@@ -78,7 +78,8 @@ static void pn_service_run(volatile uint32_t *epoch)
+ 	q[8] = request;
+ }
+ 
+-static void native_pn_service(void)
++/* The service without an epoch, as the host tests drive it. */
++__attribute__((unused)) static void native_pn_service(void)
+ {
+ 	pn_service_run(0);
+ }
+diff --git a/package/firmware/an7552-npu-firmware/src/ppe-split.c.inc b/package/firmware/an7552-npu-firmware/src/ppe-split.c.inc
+deleted file mode 100644
+index 1a1247ebf6..0000000000
+--- a/package/firmware/an7552-npu-firmware/src/ppe-split.c.inc
++++ /dev/null
+@@ -1,299 +0,0 @@
+-/* SPDX-License-Identifier: MIT */
+-/* PPE return queue split between the two harts.
+- *
+- * In mode 2 the PPE returns every forwarded frame so that the NPU can
+- * recycle its receive buffer, and the frames it does not forward so that the
+- * NPU can hand them to Linux. Popping one return entry costs three register
+- * reads and an acknowledge write. Core 0 (lightly loaded under upload) pops
+- * the entries into a single-producer single-consumer queue; core 1 consumes
+- * the queue and keeps everything that touches buffer ownership: token
+- * validation, st_set, free_ids/RRO q[21]/q[22], the Linux receive ring and
+- * the PPE q[2]/q[9]/q[12]/q[14]/q[15] counters.
+- *
+- * Why the acknowledge may precede release by core 1: the acknowledge only
+- * frees the PPE return-queue slot. The buffer itself is named by the token,
+- * and a token returned by the PPE is in receive state 2, which only core 1
+- * leaves (native_rx_release() / native_rx_deliver() -> state 0). The PPE gets
+- * a buffer only through a descriptor written by native_ppe_queue(), which
+- * core 1 issues for a token that went through the free list, refill and a
+- * new receive (states 0 -> 1 -> 2). So after the return entry the PPE holds
+- * no reference to the buffer; until core 1 consumes the entry the buffer is
+- * owned by the NPU and nobody can reuse or overwrite it. The old firmware
+- * relied on the same fact when it acknowledged a release-only entry.
+- *
+- * Placement (shared SRAM at AN7552_NPU_BASE, the block Linux sees at
+- * 0x1e903000): both harts and Linux already exchange state there (core 0
+- * writes the TDMA words of the core 1 block, Linux polls words of both), so
+- * it is one physical memory seen by both harts. Linux zeroes 0x000-0x7ff once
+- * at firmware boot and otherwise touches only 0x000-0x07f (core blocks),
+- * 0x180-0x18b (TDMA), 0x1e0-0x1f7 (park, ABI), 0x200-0x27f (native TX),
+- * 0x300-0x30f (forward), 0x380-0x38b (station), 0x400-0x47f (TXFREE),
+- * 0x500-0x57f (RRO), 0x600-0x67f (RX data), 0x6c0-0x6ff (PPE), 0x700-0x727
+- * (PN); the firmware also uses 0x280-0x2ff (profile) and 0x780-0x7bf (parse
+- * counters). Free and used here:
+- *   0x080-0x17f  32 entries x {status, metadata}
+- *   0x680-0x6bf  control words (debugfs status row "680:")
+- */
+-#define PPE_SPLIT_ENTRIES 32U
+-#define PPE_SPLIT_RING (AN7552_NPU_BASE + 0x080U)
+-#define PPE_SPLIT_CTRL (AN7552_NPU_BASE + 0x680U)
+-#define PPE_SPLIT_MAGIC 0x7552531aU
+-/* Control words. Each word has exactly one writing core. */
+-#define PS_HEAD 0	/* core 0: entries published (free running) */
+-#define PS_ACTIVE 1	/* core 0: 1 while it may pop */
+-#define PS_FULL 2	/* core 0: pop calls stopped by a full queue */
+-#define PS_MAGIC 3	/* core 0: PPE_SPLIT_MAGIC once running */
+-#define PS_TAIL 4	/* core 1: entries consumed (free running) */
+-#define PS_ENABLE 5	/* core 1: core 0 may pop */
+-#define PS_DROPPED 6	/* core 1: stale entries dropped at stop or start */
+-#define PS_PEAK 7	/* core 1: highest occupancy seen by the consumer */
+-#define PS_STOPS 8	/* core 1: completed stop handshakes */
+-
+-/* Host tests route the shared accesses through a weak-memory model. */
+-#ifndef SPLIT_LD
+-#define SPLIT_LD(p) (*(p))
+-#define SPLIT_ST(p, v) (*(p) = (v))
+-#endif
+-#ifndef PPE_W32
+-#define PPE_W32(a, v) (*(volatile uint32_t *)(uintptr_t)(a) = (v))
+-#endif
+-#ifndef PPE_SPLIT_CORE0_HOOK
+-#define PPE_SPLIT_CORE0_HOOK() do { } while (0)
+-#endif
+-
+-static inline volatile uint32_t *ppe_split_ctrl(void)
+-{
+-	return (volatile uint32_t *)(uintptr_t)PPE_SPLIT_CTRL;
+-}
+-
+-static inline volatile uint32_t *ppe_split_slot(uint32_t index)
+-{
+-	return (volatile uint32_t *)(uintptr_t)PPE_SPLIT_RING +
+-	       (index % PPE_SPLIT_ENTRIES) * 2;
+-}
+-
+-/* Each core clears its own words before announcing AN7552_MAGIC; Linux
+- * enables the PPE only after both cores did.
+- */
+-__attribute__((unused)) static void ppe_split_boot(uint32_t core)
+-{
+-	volatile uint32_t *s = ppe_split_ctrl();
+-
+-	if (!core) {
+-		s[PS_HEAD] = 0;
+-		s[PS_ACTIVE] = 0;
+-		s[PS_FULL] = 0;
+-		s[PS_MAGIC] = PPE_SPLIT_MAGIC;
+-		return;
+-	}
+-	s[PS_TAIL] = 0;
+-	s[PS_ENABLE] = 0;
+-	s[PS_DROPPED] = 0;
+-	s[PS_PEAK] = 0;
+-	s[PS_STOPS] = 0;
+-}
+-
+-/* Core 0, once per loop iteration. Never keeps an entry across calls, so
+- * parking between calls cannot lose one.
+- */
+-__attribute__((unused)) static void native_ppe_pop(void)
+-{
+-	volatile uint32_t *q = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+-	volatile uint32_t *s = ppe_split_ctrl(), *slot;
+-	uint32_t head, tail, outstanding, status, metadata;
+-
+-	if (SPLIT_LD(&q[0]) < 2 || SPLIT_LD(&q[3]) ||
+-	    !SPLIT_LD(&s[PS_ENABLE])) {
+-		if (SPLIT_LD(&s[PS_ACTIVE])) {
+-			/* Every published head before core 1 may see us idle. */
+-			barrier();
+-			SPLIT_ST(&s[PS_ACTIVE], 0);
+-		}
+-		return;
+-	}
+-	if (!SPLIT_LD(&s[PS_ACTIVE])) {
+-		/* Dekker with ppe_split_quiet(): store ACTIVE, fence, load
+-		 * ENABLE. Core 1 stores ENABLE=0, fences, loads ACTIVE, so at
+-		 * least one of us sees the other.
+-		 */
+-		SPLIT_ST(&s[PS_ACTIVE], 1);
+-		barrier();
+-		if (!SPLIT_LD(&s[PS_ENABLE])) {
+-			SPLIT_ST(&s[PS_ACTIVE], 0);
+-			return;
+-		}
+-	}
+-	head = SPLIT_LD(&s[PS_HEAD]);
+-	tail = SPLIT_LD(&s[PS_TAIL]);
+-	/* Frames the PPE still holds = queued (q[12], kept by core 1) minus
+-	 * those already in this queue. A stale view only delays a pop: core 1
+-	 * validates every entry against its own q[12] after its batch flush.
+-	 */
+-	outstanding = SPLIT_LD(&q[12]);
+-	for (uint32_t budget = 0; budget < 64; budget++) {
+-		if (outstanding <= head - tail)
+-			break;
+-		if (head - tail >= PPE_SPLIT_ENTRIES) {
+-			tail = SPLIT_LD(&s[PS_TAIL]);
+-			if (head - tail >= PPE_SPLIT_ENTRIES) {
+-				SPLIT_ST(&s[PS_FULL], SPLIT_LD(&s[PS_FULL]) + 1);
+-				break;
+-			}
+-		}
+-		/* Register order as in the single-core pop: fe4 before every
+-		 * entry (st2p), then status with its valid bit, then metadata.
+-		 */
+-		if (!(read32(0x1fb50fe4) & 65535))
+-			break;
+-		status = read32(0x1fb50fe0);
+-		if (!(status & 0x80000000))
+-			break;
+-		metadata = read32(0x1fb50fdc);
+-		slot = ppe_split_slot(head);
+-		SPLIT_ST(&slot[0], status);
+-		SPLIT_ST(&slot[1], metadata);
+-		/* The entry is visible before the head that covers it. */
+-		barrier();
+-		SPLIT_ST(&s[PS_HEAD], ++head);
+-		PPE_W32(0x1fb50fe0, 0x80000000);
+-	}
+-}
+-
+-/* Core 1: process queued entries exactly as the single-core pop did. An
+- * entry that cannot be delivered (Linux ring full) stays at the tail.
+- */
+-static void ppe_split_consume(volatile uint32_t *q, uint32_t mode)
+-{
+-	volatile uint32_t *s = ppe_split_ctrl(), *slot;
+-	uint32_t head = SPLIT_LD(&s[PS_HEAD]), tail = SPLIT_LD(&s[PS_TAIL]);
+-	uint32_t start = tail, pending, released = 0, delivered = 0;
+-	uint32_t status = 0, metadata = 0, token;
+-
+-	if (head == tail)
+-		return;
+-	/* Entries were published before the head that covers them. */
+-	barrier();
+-	if (head - tail > s[PS_PEAK])
+-		s[PS_PEAK] = head - tail;
+-	pending = q[12];
+-	for (uint32_t budget = 0; budget < 64 && tail != head; budget++) {
+-		slot = ppe_split_slot(tail);
+-		status = SPLIT_LD(&slot[0]);
+-		metadata = SPLIT_LD(&slot[1]);
+-		token = status & 65535;
+-		if (token >= AN7552_RX_BUFFER_COUNT ||
+-		    (st_get(token) & 255) != 2 || !pending) {
+-			q[3] = 4;
+-			break;
+-		}
+-		if (mode == 3 || (status & 0x40000000)) {
+-			native_rx_release(token);
+-			released++;
+-		} else {
+-			if (!native_rx_deliver(token, (metadata & 0x1fffff) |
+-							      (1U << 29)))
+-				break;
+-			delivered++;
+-		}
+-		tail++;
+-		pending--;
+-	}
+-	/* Last entry looked at, as the single-core pop left them. */
+-	q[7] = status;
+-	q[8] = metadata;
+-	if (tail == start)
+-		return;
+-	q[2] += tail - start;
+-	q[9] += tail - start;
+-	q[12] = pending;
+-	q[14] += released;
+-	q[15] += delivered;
+-	/* Slot reads complete before the slots are handed back. */
+-	barrier();
+-	SPLIT_ST(&s[PS_TAIL], tail);
+-}
+-
+-/* Core 1: stop core 0 popping and empty the queue. Returns 1 once core 0
+- * is idle and the queue is empty. Leftovers can only exist after a failed
+- * drain (q[3] set or Linux timed out waiting for q[12]); they are dropped
+- * like the single-core firmware abandoned unacknowledged hardware entries,
+- * and rro_setup() re-initialises every buffer state before the next start.
+- */
+-static int ppe_split_quiet(void)
+-{
+-	volatile uint32_t *s = ppe_split_ctrl();
+-	uint32_t head, tail;
+-
+-	if (SPLIT_LD(&s[PS_ENABLE]))
+-		SPLIT_ST(&s[PS_ENABLE], 0);
+-	/* Store ENABLE before loading ACTIVE (Dekker with native_ppe_pop()). */
+-	barrier();
+-	PPE_SPLIT_CORE0_HOOK();
+-	if (SPLIT_LD(&s[PS_ACTIVE]))
+-		return 0;
+-	/* Core 0 fenced its last head before clearing ACTIVE. */
+-	barrier();
+-	head = SPLIT_LD(&s[PS_HEAD]);
+-	tail = SPLIT_LD(&s[PS_TAIL]);
+-	if (head != tail) {
+-		s[PS_DROPPED] += head - tail;
+-		SPLIT_ST(&s[PS_TAIL], head);
+-		barrier();
+-	}
+-	return 1;
+-}
+-
+-/* Core 1, first mode >= 2 call after a start: drop anything stale, then let
+- * core 0 pop. Core 0 pops only after it saw ENABLE=1, so with ACTIVE=0 the
+- * head cannot move until then.
+- */
+-static int ppe_split_start(void)
+-{
+-	volatile uint32_t *s = ppe_split_ctrl();
+-	uint32_t head, tail;
+-
+-	if (SPLIT_LD(&s[PS_ACTIVE]))
+-		return 0;
+-	barrier();
+-	head = SPLIT_LD(&s[PS_HEAD]);
+-	tail = SPLIT_LD(&s[PS_TAIL]);
+-	if (head != tail) {
+-		s[PS_DROPPED] += head - tail;
+-		SPLIT_ST(&s[PS_TAIL], head);
+-	}
+-	barrier();
+-	SPLIT_ST(&s[PS_ENABLE], 1);
+-	return 1;
+-}
+-
+-/* Core 1 part of native_ppe_service(). Returns 0 only in mode 1, once core 0
+- * is quiet, so that the single-submission path runs unchanged.
+- *
+- * Linux stop (native_ppe_stop): q[0]=3 and wait for q[12]==0, then q[0]=0
+- * and wait for q[13]==0. In mode 3 core 0 keeps popping and core 1 releases
+- * everything; q[12] reaches 0 only when core 1 consumed every entry. q[13]=0
+- * is written only after core 0 confirmed it stopped and the queue is empty.
+- */
+-static int ppe_split_service(volatile uint32_t *q)
+-{
+-	uint32_t mode = q[0];
+-
+-	if (!mode) {
+-		if (ppe_split_quiet()) {
+-			if (q[13])
+-				ppe_split_ctrl()[PS_STOPS]++;
+-			barrier();
+-			q[13] = 0;
+-		}
+-		return 1;
+-	}
+-	q[13] = 1;
+-	if (mode < 2)
+-		return !ppe_split_quiet();
+-	if (!SPLIT_LD(&ppe_split_ctrl()[PS_ENABLE]) && !ppe_split_start())
+-		return 1;
+-	PPE_SPLIT_CORE0_HOOK();
+-	if (!q[3])
+-		ppe_split_consume(q, mode);
+-	return 1;
+-}
+diff --git a/package/firmware/an7552-npu-firmware/src/ppe.c.inc b/package/firmware/an7552-npu-firmware/src/ppe.c.inc
+index 7c38c8c13c..898edd73ec 100644
+--- a/package/firmware/an7552-npu-firmware/src/ppe.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/ppe.c.inc
+@@ -1,5 +1,4 @@
+ /* SPDX-License-Identifier: MIT */
+-#include "ppe-split.c.inc"
+ /* Single-frame submission through the batched queue; used by host tests. */
+ __attribute__((unused)) static int
+ native_ppe_submit(uint32_t token, uint32_t address, uint32_t length)
+@@ -15,16 +14,56 @@ native_ppe_submit(uint32_t token, uint32_t address, uint32_t length)
+ 	native_ppe_flush(&b);
+ 	return 1;
+ }
++static void native_ppe_receive(void)
++{
++	volatile uint32_t *q = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
++	uint32_t status, metadata, token;
++	for (uint32_t budget = 0; budget < 64; budget++) {
++		if (!(read32(0x1fb50fe4) & 65535))
++			return;
++		status = read32(0x1fb50fe0);
++		if (!(status & 0x80000000))
++			return;
++		metadata = read32(0x1fb50fdc);
++		token = status & 65535;
++		q[7] = status;
++		q[8] = metadata;
++		if (token >= AN7552_RX_BUFFER_COUNT ||
++		    (st_get(token) & 255) != 2 ||
++		    !q[12]) {
++			q[3] = 4;
++			return;
++		}
++		if (q[0] == 3 || (status & 0x40000000)) {
++			native_rx_release(token);
++			q[14]++;
++		} else {
++			if (!native_rx_deliver(token, (metadata & 0x1fffff) |
++							      (1U << 29)))
++				return;
++			q[15]++;
++		}
++		*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0x80000000;
++		q[2]++;
++		q[9]++;
++		q[12]--;
++	}
++}
+ static void native_ppe_service(void)
+ {
+ 	volatile uint32_t *q = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+ 	volatile uint32_t *descriptor;
+ 	uint32_t producer, status;
+-	/* Modes 0, 2 and 3: return entries are popped by core 0 and consumed
+-	 * here (ppe-split.c.inc). Mode 1 continues below once core 0 is quiet.
+-	 */
+-	if (ppe_split_service(q))
++	if (!q[0]) {
++		q[13] = 0;
++		return;
++	}
++	q[13] = 1;
++	if (q[0] >= 2) {
++		if (!q[3])
++			native_ppe_receive();
+ 		return;
++	}
+ 	if (q[3] || q[1] == q[2])
+ 		return;
+ 	if (q[12]) {
+diff --git a/package/firmware/an7552-npu-firmware/src/prof-sub.h b/package/firmware/an7552-npu-firmware/src/prof-sub.h
+deleted file mode 100644
+index 805c2d38c9..0000000000
+--- a/package/firmware/an7552-npu-firmware/src/prof-sub.h
++++ /dev/null
+@@ -1,66 +0,0 @@
+-/* SPDX-License-Identifier: MIT */
+-/* Optional sub-section profile (make SUBPROF=1, implies PROF=1).
+- *
+- * Laps and event counters live in local SRAM at PSUB_SRAM (free space after
+- * the receive buffer states and the refill gate; Linux never touches it).
+- * prof.h folds them into 64-bit sums and publishes them in the spare words
+- * of the 280:/2c0: debugfs lines.
+- *
+- *   SRAM word  owner   meaning                         published as
+- *   0          core 1  native_rx_refill x2              2c0 [4]
+- *   1          core 1  RX descriptor read + checks      2c0 [9]
+- *   2          core 1  saved[0..3] + security view      2c0 [10]
+- *   3          core 1  parse + identity + state         2c0 [11]
+- *   4          core 1  fast-path recheck                2c0 [12]
+- *   5          core 1  PPE queue or host delivery       2c0 [13]
+- *   6          core 1  batch setup, flush, retries      2c0 [14]
+- *   8          core 0  band 1: radio ring full breaks   280 [13]
+- *   9          core 0  band 1: token/in-flight breaks   280 [14]
+- *   10..14     core 0  upload front half (pipeline)     4c0 [2..6]
+- *
+- * In pipeline mode (upsplit.c.inc) core 1 words 0, 5 and 6 keep their
+- * meaning; 1..4 are the back half's parts of the same work:
+- *   1  record read, buffer state check, refill note
+- *   2  saved[1..5] writes for frames queued to the PPE
+- *   3  station identity check (moved here from core 0's parse)
+- *   4  key word + epoch/cookie check (the old fast recheck)
+- * Core 0 words: 10 RX descriptor read, 11 security view, 12 parse +
+- * classify, 13 record write + head publish, 14 batch setup/flush/EMI.
+- */
+-#ifndef AN7552_PROF_SUB_H
+-#define AN7552_PROF_SUB_H
+-
+-#ifdef NPU_SUBPROF
+-#define PSUB_SRAM 0x3e902000U
+-#define PSUB_WORDS 16U
+-
+-static inline uint32_t psub_cycle(void)
+-{
+-	uint32_t c;
+-
+-	__asm__ volatile("csrr %0, mcycle" : "=r"(c) : : "memory");
+-	return c;
+-}
+-
+-static inline volatile uint32_t *psub_words(void)
+-{
+-	return (volatile uint32_t *)(uintptr_t)PSUB_SRAM;
+-}
+-
+-#define PSUB_START(t) uint32_t t = psub_cycle()
+-#define PSUB_LAP(t, slot)                                                    \
+-	do {                                                                 \
+-		uint32_t psub_n_ = psub_cycle();                             \
+-		psub_words()[slot] += psub_n_ - (t);                         \
+-		(t) = psub_n_;                                               \
+-	} while (0)
+-#define PSUB_RESET(t) ((t) = psub_cycle())
+-#define PSUB_COUNT(slot) (psub_words()[slot]++)
+-#else
+-#define PSUB_RESET(t) do { } while (0)
+-#define PSUB_START(t) do { } while (0)
+-#define PSUB_LAP(t, slot) do { } while (0)
+-#define PSUB_COUNT(slot) do { } while (0)
+-#endif
+-
+-#endif
+diff --git a/package/firmware/an7552-npu-firmware/src/prof.h b/package/firmware/an7552-npu-firmware/src/prof.h
+index 115f534084..f1cb5275c1 100644
+--- a/package/firmware/an7552-npu-firmware/src/prof.h
++++ b/package/firmware/an7552-npu-firmware/src/prof.h
+@@ -1,32 +1,24 @@
+ /* SPDX-License-Identifier: MIT */
+-/* Optional cycle profile (make PROF=1). Core 0 publishes at NPU_BASE+0x280,
+- * core 1 at NPU_BASE+0x2c0, 16 words each, visible in debugfs status lines
+- * 280: and 2c0:. Linux never touches 0x280-0x2ff after the boot memset.
++/* Optional cycle profile (make PROF=1, off by default). Core 0 publishes at
++ * NPU_BASE+0x280, core 1 at NPU_BASE+0x2c0, 16 words each, visible in the
++ * debugfs status rows 280: and 2c0:. Linux never touches 0x280-0x2ff after
++ * the boot memset.
+  *
+  *   [0] all loop cycles >> 8
+- *   [1]..[4] cycles >> 8 of the profiled sections (see firmware_main;
+- *            core 0 [3] is native_ppe_pop, core 1 [2] native_ppe_service)
++ *   [1]..[4] cycles >> 8 of the profiled sections, see firmware_main
++ *       (core 0: txfree, transmit, download;
++ *        core 1: -, ppe_service, up_back)
+  *   [5] loop iterations (raw count)
+  *   [6] busy iterations (raw count): the activity marker changed
+  *   [7] cycles >> 8 of busy iterations
+  *   [8] activity counter snapshot taken with the same publish
+  *       (core 0: forward[10], core 1: RRO q[7])
++ *   [9], [10] cycles >> 8 of sections 5 and 6
++ *       (core 0: up_front, pn service)
+  *   [15] PROF_MAGIC
+  *
+- * Upload pipeline (upsplit.c.inc). Core 1 [3] is the back half
+- * (native_up_back) and [2] includes the PPE return pop (UP_POP_CORE=1),
+- * [1] stays 0 because the PN service moved to core 0. Core 0 [3] (pop)
+- * is then 0. Core 0 publishes its upload work in row 4c0 (NPU_BASE+0x4c0,
+- * free otherwise, written only by profile images):
+- *   4c0 [0] cycles >> 8 of native_up_front (front half, all of it)
+- *   4c0 [1] cycles >> 8 of the PN service on core 0
+- *   4c0 [2..6] SUBPROF only, cycles >> 8 of the front sub-sections:
+- *       RX descriptor read, security view, parse + classify,
+- *       record write + head publish, batch setup/flush/EMI
+- *   4c0 [7] US_HEAD snapshot (records produced) taken with the publish
+- *   4c0 [15] PROF_UP_MAGIC
+- * The core 0 activity marker also counts US_HEAD, so front-half iterations
+- * count as busy.
++ * The core 0 activity marker also counts the upload records it produced
++ * (US_HEAD), so front-half iterations count as busy.
+  *
+  * Sums are kept in 64-bit locals and published every 256 iterations, so the
+  * 32-bit words wrap after 2^40 cycles (~23 min at 800 MHz); use modular
+@@ -36,53 +28,15 @@
+ #define AN7552_PROF_H
+ 
+ #ifdef NPU_PROF
+-#include "prof-sub.h"
+-#ifdef NPU_SUBPROF
+-/* Sub-section image: 280 [9..14] and 2c0 [4], [9..14] are filled too. */
+-#define PROF_MAGIC 0x9f0f0003U
+-#else
+ #define PROF_MAGIC 0x9f0f0002U
+-#endif
+ #define PROF_BASE 0x280U
+-#define PROF_UP_BASE 0x4c0U
+-#define PROF_UP_MAGIC 0x9f0f0a01U
++#define PROF_SLOTS 8U
+ 
+ struct prof {
+-	uint64_t sum[8];
++	uint64_t sum[PROF_SLOTS];
+ 	uint32_t last, iterations, busy, marker;
+-#ifdef NPU_SUBPROF
+-	uint64_t sub[8];
+-	uint32_t sub_last[8];
+-	/* core 0: samples, sum radio ring fill, sum TDMA backlog, sum in-flight */
+-	uint32_t diag[4];
+-#endif
+ };
+ 
+-#ifdef NPU_SUBPROF
+-/* Core 0, once per publish (~1.4k/s): where does the band 1 download queue
+- * sit? Radio ring fill = native producer - radio DMA index (one PCIe read);
+- * TDMA backlog = TDMA DMA index - published consumer; in-flight = frames
+- * handed to the radio and not yet freed. Read-only.
+- */
+-static void prof_sample_download(struct prof *p)
+-{
+-	uint32_t producer, radio, dma, consumer;
+-
+-	if (!(read32(AN7552_NPU_BASE + AN7552_FORWARD_CONTROL + 14 * 4) & 2))
+-		return;
+-	producer = read32(AN7552_NPU_BASE + AN7552_NATIVE_CONTROL + 64 + 4 * 4);
+-	radio = read32(0x200d8450 + 12);
+-	dma = read32(0x1fb50910 + 12);
+-	consumer = read32(AN7552_NPU_BASE + AN7552_TDMA_CONTROL + 8);
+-	if (radio >= AN7552_NATIVE_RING_COUNT)
+-		return;
+-	p->diag[0]++;
+-	p->diag[1] += (producer - radio) & (AN7552_NATIVE_RING_COUNT - 1);
+-	p->diag[2] += (dma - consumer) & (AN7552_TDMA_COUNT - 1);
+-	p->diag[3] += tx_pool()->inflight[1];
+-}
+-#endif
+-
+ static inline uint32_t prof_cycle(void)
+ {
+ 	uint32_t c;
+@@ -108,25 +62,12 @@ static uint32_t prof_marker(uint32_t core)
+ 
+ static void prof_init(struct prof *p, uint32_t core)
+ {
+-	for (uint32_t i = 0; i < 8; i++)
++	for (uint32_t i = 0; i < PROF_SLOTS; i++)
+ 		p->sum[i] = 0;
+ 	p->iterations = 0;
+ 	p->busy = 0;
+ 	p->marker = prof_marker(core);
+-#ifdef NPU_SUBPROF
+-	for (uint32_t i = 0; i < 8; i++) {
+-		p->sub[i] = 0;
+-		p->sub_last[i] = 0;
+-		psub_words()[core ? i : 8 + i] = 0;
+-	}
+-	for (uint32_t i = 0; i < 4; i++)
+-		p->diag[i] = 0;
+-#endif
+ 	prof_slots(core)[15] = PROF_MAGIC;
+-	if (!core)
+-		((volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
+-						  PROF_UP_BASE))[15] =
+-			PROF_UP_MAGIC;
+ 	p->last = prof_cycle();
+ }
+ 
+@@ -155,44 +96,8 @@ static void prof_tick(struct prof *p, uint32_t core)
+ 	out[7] = (uint32_t)(p->sum[7] >> 8);
+ 	out[8] = core ? marker :
+ 			read32(AN7552_NPU_BASE + AN7552_FORWARD_CONTROL + 10 * 4);
+-#ifdef NPU_SUBPROF
+-	if (core) {
+-		for (uint32_t i = 0; i < 7; i++) {
+-			uint32_t v = psub_words()[i];
+-
+-			p->sub[i] += v - p->sub_last[i];
+-			p->sub_last[i] = v;
+-		}
+-		out[4] = (uint32_t)(p->sub[0] >> 8);
+-		for (uint32_t i = 1; i < 7; i++)
+-			out[8 + i] = (uint32_t)(p->sub[i] >> 8);
+-	} else {
+-		volatile uint32_t *up = (void *)(uintptr_t)(AN7552_NPU_BASE +
+-							    PROF_UP_BASE);
+-
+-		prof_sample_download(p);
+-		for (uint32_t i = 0; i < 4; i++)
+-			out[9 + i] = p->diag[i];
+-		out[13] = psub_words()[8];
+-		out[14] = psub_words()[9];
+-		/* Front half sub-sections: SRAM words 10..14. */
+-		for (uint32_t i = 0; i < 5; i++) {
+-			uint32_t v = psub_words()[10 + i];
+-
+-			p->sub[i] += v - p->sub_last[i];
+-			p->sub_last[i] = v;
+-			up[2 + i] = (uint32_t)(p->sub[i] >> 8);
+-		}
+-	}
+-#endif
+-	if (!core) {
+-		volatile uint32_t *up = (void *)(uintptr_t)(AN7552_NPU_BASE +
+-							    PROF_UP_BASE);
+-
+-		up[0] = (uint32_t)(p->sum[5] >> 8);
+-		up[1] = (uint32_t)(p->sum[6] >> 8);
+-		up[7] = up_ctrl()[US_HEAD];
+-	}
++	out[9] = (uint32_t)(p->sum[5] >> 8);
++	out[10] = (uint32_t)(p->sum[6] >> 8);
+ }
+ 
+ #define PROF_DECLARE(p, core) struct prof p; prof_init(&p, core)
+diff --git a/package/firmware/an7552-npu-firmware/src/rro.c.inc b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+index b6733ea5dc..914aeeb950 100644
+--- a/package/firmware/an7552-npu-firmware/src/rro.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+@@ -1,5 +1,4 @@
+ /* SPDX-License-Identifier: MIT */
+-#include "prof-sub.h"
+ static volatile uint32_t *rx_words(uint32_t host)
+ {
+ 	return (void *)(uintptr_t)((host & 0x3fffffff) | 0x40000000);
+@@ -39,53 +38,21 @@ static inline void st_set(uint32_t token, uint32_t value)
+ #endif
+ }
+ 
+-/* Refill gate. Reading the radio's DMA index costs a PCIe round trip, and
+- * the ring only gains room as the radio consumes buffers, which completions
+- * then report. Per band: [band] buffers completed since the last ring read,
+- * [2 + band] refill calls skipped since then. Ring ownership is unchanged:
+- * every refill that posts still reads the live consumer index. The idle
+- * limit keeps refilling while completions stall (they make loops cheap).
+- */
+-#ifndef RX_REFILL_MIN
+-#define RX_REFILL_MIN 16U
+-#endif
+-#define RX_REFILL_IDLE 64U
+-#define RX_REFILL_BUDGET 32U
+-#ifndef RX_REFILL_STATE
+-#define RX_REFILL_STATE                                                     \
+-	((volatile uint32_t *)(uintptr_t)(RX_STATE_SRAM +                   \
+-					  AN7552_RX_BUFFER_COUNT))
+-#endif
+-
+ /* Last PPE hardware consumer index read by core 1 and the PPE producer it
+- * was read against ([0], [1]). The PPE only advances its index, so while
+- * nobody else moved the producer a stale copy can only make the 64-entry
+- * ring look fuller; native_ppe_queue() re-reads it when the ring looks full.
++ * was read against ([0], [1]), in local SRAM right after the buffer states.
++ * The PPE only advances its index, so while nobody else moved the producer
++ * a stale copy can only make the 64-entry ring look fuller;
++ * native_ppe_queue() re-reads it when the ring looks full.
+  */
+-#ifndef RX_PPE_CACHE
+ #define RX_PPE_CACHE                                                        \
+ 	((volatile uint32_t *)(uintptr_t)(RX_STATE_SRAM +                   \
+-					  AN7552_RX_BUFFER_COUNT + 16))
+-#endif
++					  AN7552_RX_BUFFER_COUNT))
+ #define RX_PPE_STALE 0xffffffffU
+ 
+-static inline void rx_refill_note(uint32_t band)
+-{
+-#if RX_REFILL_MIN
+-	RX_REFILL_STATE[band]++;
+-#else
+-	(void)band;
+-#endif
+-}
+-
+ /* Linux initializes the DDR copy before enabling receive processing. */
+-static void st_load(void)
++__attribute__((noinline)) static void st_load(void)
+ {
+ 	RX_PPE_CACHE[1] = RX_PPE_STALE;
+-#if RX_REFILL_MIN
+-	for (uint32_t i = 0; i < 4; i++)
+-		RX_REFILL_STATE[i] = 0;
+-#endif
+ #if RX_STATE_MIRROR
+ 	volatile uint32_t *ddr = rx_words(AN7552_RX_STATE_HOST);
+ 
+@@ -102,24 +69,14 @@ static void native_rx_refill(uint32_t band)
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL +
+ 				    band * 64);
+ 	volatile uint32_t *free_ids = rx_words(AN7552_RX_FREE_HOST);
+-	volatile uint32_t *gate = RX_REFILL_STATE;
+-	uint32_t producer, consumer, filled = 0, posted = 0;
++	uint32_t producer = data[6], consumer = read32(data[4] + 12), filled = 0;
+ 
+-#if RX_REFILL_MIN
+-	if (gate[band] < RX_REFILL_MIN && ++gate[2 + band] < RX_REFILL_IDLE)
+-		return;
+-	gate[2 + band] = 0;
+-#else
+-	(void)gate;
+-#endif
+-	producer = data[6];
+-	consumer = read32(data[4] + 12);
+ 	data[8] = consumer;
+ 	if (consumer >= AN7552_RX_RING_COUNT) {
+ 		q[6] = 1;
+ 		return;
+ 	}
+-	for (uint32_t budget = 0; budget < RX_REFILL_BUDGET; budget++) {
++	for (uint32_t budget = 0; budget < 32; budget++) {
+ 		volatile uint32_t *descriptor;
+ 		uint32_t token, next = (producer + 1) % AN7552_RX_RING_COUNT;
+ 
+@@ -144,16 +101,7 @@ static void native_rx_refill(uint32_t band)
+ 			data[9] = (data[9] + 1) & 15;
+ 		filled = producer;
+ 		producer = next;
+-		posted++;
+ 	}
+-	/* Completions beyond a full budget still owe a refill. */
+-#if RX_REFILL_MIN
+-	gate[band] = posted == RX_REFILL_BUDGET && gate[band] > RX_REFILL_BUDGET ?
+-			     gate[band] - RX_REFILL_BUDGET :
+-			     0;
+-#else
+-	(void)posted;
+-#endif
+ 	if (producer != data[6]) {
+ 		barrier();
+ 		*(volatile uint32_t *)(uintptr_t)(data[4] + 8) = filled;
+@@ -249,19 +197,20 @@ static int native_rx_deliver(uint32_t token, uint32_t ppe_info)
+ 	return rx_deliver_words(token, (st_get(token) >> 8) & 1,
+ 				rx_metadata(token), ppe_info);
+ }
+-/* Per-batch copies of shared indexes and counters, published once per batch. */
++/* Per-call copies of the PPE input state and counters, published once per
++ * call by native_ppe_flush().
++ */
+ struct rro_batch {
+-	struct pn_cache pn;
+-	uint32_t index, phase, mode, done, secure, chain;
++	uint32_t mode, done;
+ 	uint32_t ppe_producer, ppe_hw, ppe_pending;
+ 	/* Station identity words 1..3 of st_wcid. Linux rewrites them only
+-	 * under the quiesce handshake, which never overlaps a batch. Word 0
++	 * under the quiesce handshake, which never overlaps a call. Word 0
+ 	 * (eligibility) can be revoked at any time and is always read live.
+ 	 */
+ 	uint32_t st_wcid, st1, st2, st3;
+ };
+ 
+-static int native_ppe_queue(struct rro_batch *b, uint32_t token,
++__attribute__((noinline)) static int native_ppe_queue(struct rro_batch *b, uint32_t token,
+ 			    uint32_t address, uint32_t length)
+ {
+ 	volatile uint32_t *q = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+@@ -303,41 +252,6 @@ static void native_ppe_flush(struct rro_batch *b)
+ 	b->ppe_pending = 0;
+ }
+ 
+-static void native_rro_flush(struct rro_batch *b)
+-{
+-	volatile uint32_t *q =
+-		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+-
+-	native_ppe_flush(b);
+-	pc_flush(&b->pn);
+-	/* Validation can succeed even when this batch cannot deliver a frame. */
+-	if (b->secure) {
+-		q[23] += b->secure;
+-		b->secure = 0;
+-	}
+-	if (!b->done)
+-		return;
+-	barrier();
+-	*rx_words(AN7552_RX_EMI_HOST) =
+-		b->index ? b->index - 1 : AN7552_RX_RING_COUNT - 1;
+-	q[16] = b->index;
+-	q[17] = b->phase;
+-	q[30] = b->chain;
+-	q[7] += b->done;
+-	b->done = 0;
+-}
+-
+-/* A frame that cannot be handed on now keeps its verdict for the retry:
+- * security and replay checks must not run twice on the same buffer.
+- */
+-static void rro_park(volatile uint32_t *saved, uint32_t token, uint32_t state,
+-		     uint32_t offset, uint32_t fast)
+-{
+-	saved[6] = offset;
+-	saved[7] = fast;
+-	st_set(token, state | 0x10000);
+-}
+-
+ static inline void rro_ppe_hw_load(struct rro_batch *b)
+ {
+ 	volatile uint32_t *cache = RX_PPE_CACHE;
+@@ -354,242 +268,5 @@ static inline void rro_ppe_hw_save(struct rro_batch *b)
+ 	cache[1] = b->ppe_producer;
+ }
+ 
+-#define RRO_EMPTY 0
+-#define RRO_DONE 1
+-#define RRO_BLOCKED 2
+-static int native_rro_receive_one(struct rro_batch *b)
+-{
+-	volatile uint32_t *q =
+-		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+-	volatile uint32_t *descriptor,
+-			  *saved, *station;
+-	volatile uint8_t *packet;
+-	struct rx_metadata parsed;
+-	struct pkt_view view;
+-	uint32_t d0, d1, d2, d3, state, length, address, token, reason,
+-		cookie = 0, security, band, offset = 0, fast = 0;
+-
+-	/* rx_parse() fills these only on success; keep gcc -Werror quiet. */
+-	parsed.wcid = parsed.band = parsed.bss = 0;
+-	parsed.offset = parsed.length = 0;
+-	PSUB_START(lap);
+-	descriptor = rx_words(AN7552_RX_COMPLETE_HOST + b->index * 16);
+-	d3 = descriptor[3];
+-	if ((d3 >> 28) != b->phase) {
+-		PSUB_LAP(lap, 1);
+-		return RRO_EMPTY;
+-	}
+-	barrier();
+-	d0 = descriptor[0];
+-	d1 = descriptor[1];
+-	d2 = descriptor[2];
+-	length = (d1 >> 16) & 16383;
+-	address = d0;
+-	token = (d2 >> 16) - AN7552_RX_TOKEN_BASE;
+-	reason = (d2 >> 12) & 15;
+-	state = token < AN7552_RX_BUFFER_COUNT ? st_get(token) : 0;
+-	if (token >= AN7552_RX_BUFFER_COUNT || (state & 255) != 1 ||
+-	    length > 2048 || address != AN7552_RX_BUFFER_HOST + token * 2048) {
+-		q[8] = length;
+-		q[9] = reason;
+-		q[15] = token;
+-		q[6] = 3;
+-		return RRO_EMPTY;
+-	}
+-	PSUB_LAP(lap, 1);
+-	packet = (void *)rx_words(address);
+-	/* Header words are read through the cached alias: a buffer is reused only
+-	 * after thousands of others, so its old lines have long been evicted.
+-	 */
+-	pv_init(&view, RX_HEADER_ALIAS(address), length);
+-	(void)packet;
+-	saved = rx_metadata(token);
+-	band = (state >> 8) & 1;
+-	if (!(state & 0x10000)) {
+-		rx_refill_note(band);
+-		saved[0] = d0;
+-		saved[1] = d1;
+-		saved[2] = d2;
+-		saved[3] = d3;
+-		/* A buffer after a non-final one continues the previous MPDU and
+-		 * starts with payload, not a receive descriptor: never parse it
+-		 * or let its bytes update replay counters.
+-		 */
+-		if (b->chain)
+-			reason = 1;
+-		security = (reason == 1 || reason == 2) ?
+-				   0 :
+-				   native_rx_security_view(&view, length, &cookie,
+-							   &b->pn);
+-		PSUB_LAP(lap, 2);
+-		saved[4] = security;
+-		saved[5] = cookie;
+-		b->secure += ((security & 15) == 1);
+-		if ((security & 15) == 2)
+-			q[24]++;
+-		uint32_t parsed_result =
+-			rx_parse_view(&view, length, reason, &parsed);
+-		if ((security & 15) == 1 && parsed_result != RX_PARSE_OK)
+-			(*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
+-							   0x780 +
+-							   parsed_result *
+-								   4))++;
+-		/* Classify using the currently authorized station identity.
+-		 * Only frames held entirely in this buffer can be forwarded.
+-		 */
+-		if (b->mode == 2 && (security & 15) == 1 &&
+-		    (d1 & (1U << 30)) &&
+-		    parsed_result == RX_PARSE_OK &&
+-		    parsed.wcid == (security >> 4) && parsed.band < 2) {
+-			station = (void *)(uintptr_t)(AN7552_STATION_NPU +
+-						      parsed.wcid * 32);
+-			uint32_t source = parsed.offset + 6;
+-			uint32_t eligible = station[0];
+-
+-			if (eligible && b->st_wcid != parsed.wcid) {
+-				b->st1 = station[1];
+-				b->st2 = station[2];
+-				b->st3 = station[3];
+-				b->st_wcid = parsed.wcid;
+-			}
+-			if (eligible && (b->st1 & 255) == parsed.band &&
+-			    b->st2 == pv_get32(&view, source) &&
+-			    b->st3 == (pv_byte(&view, source + 4) |
+-				       (pv_byte(&view, source + 5) << 8))) {
+-				offset = parsed.offset;
+-				fast = parsed.length;
+-#ifdef RX_TEST_AFTER_IDENTITY_CHECK
+-				RX_TEST_AFTER_IDENTITY_CHECK();
+-#endif
+-			} else
+-				q[27]++;
+-		}
+-		/* saved[6..7] and the parsed bit are written only if the
+-		 * frame has to be retried (rro_park()).
+-		 */
+-	} else {
+-		offset = saved[6];
+-		fast = saved[7];
+-	}
+-	PSUB_LAP(lap, 3);
+-	/* Linux can revoke station eligibility before the core 1 handshake.
+-	 * A frame parsed in this call compared its replay cookie against the
+-	 * batch PN cache a moment ago, so only the two live words are re-read;
+-	 * a retried frame checks everything against its saved verdict.
+-	 */
+-	if (fast && !(state & 0x10000)) {
+-		uint32_t wcid = security >> 4;
+-
+-		station = (void *)(uintptr_t)(AN7552_STATION_NPU + wcid * 32);
+-		if (!station[0] || !pn_entry(wcid)[0])
+-			fast = 0;
+-	} else if (fast) {
+-		uint32_t wcid = saved[4] >> 4;
+-		station = (void *)(uintptr_t)(AN7552_STATION_NPU + wcid * 32);
+-		if (!station[0] || !pn_entry(wcid)[0] ||
+-		    (b->pn.wcid == wcid ? pc_get(&b->pn, 1) :
+-					  pn_entry(wcid)[1]) != saved[5]) {
+-			fast = 0;
+-			saved[7] = 0;
+-		}
+-	}
+-	PSUB_LAP(lap, 4);
+-	if (fast) {
+-		if (!native_ppe_queue(b, token, address + offset, fast)) {
+-			rro_park(saved, token, state, offset, fast);
+-			PSUB_LAP(lap, 5);
+-			return RRO_BLOCKED;
+-		}
+-		st_set(token, 2 | (band << 8));
+-	} else {
+-		volatile uint32_t *ppe =
+-			(void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+-
+-		/* Earlier PPE input may still need delivery to the same host ring.
+-		 * Publish outstanding work and let the bounded retry drain it.
+-		 */
+-		native_ppe_flush(b);
+-		if (ppe[12]) {
+-			rro_park(saved, token, state, offset, fast);
+-			PSUB_LAP(lap, 5);
+-			return RRO_BLOCKED;
+-		}
+-		if (!native_rx_deliver(token, 0)) {
+-			rro_park(saved, token, state, offset, fast);
+-			PSUB_LAP(lap, 5);
+-			return RRO_BLOCKED;
+-		}
+-	}
+-	PSUB_LAP(lap, 5);
+-	/* Data1 bit 30 marks the last buffer of an MPDU. */
+-	b->chain = !(d1 & (1U << 30));
+-	b->index++;
+-	if (b->index == AN7552_RX_RING_COUNT) {
+-		b->index = 0;
+-		b->phase = (b->phase + 1) & 15;
+-	}
+-	b->done++;
+-	return RRO_DONE;
+-}
+-
++/* Records core 1 takes per call (upsplit.c.inc). */
+ #define RRO_BATCH 32U
+-/* Refill and publish shared state once per batch, not once per frame. */
+-static void native_rro_receive(void)
+-{
+-	volatile uint32_t *q =
+-		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+-	volatile uint32_t *ppe =
+-		(void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+-	struct rro_batch b;
+-	int result;
+-	PSUB_START(lap);
+-
+-	if (!q[4]) {
+-		q[5] = 0;
+-		RX_PPE_CACHE[1] = RX_PPE_STALE;
+-		return;
+-	}
+-	if (!q[5])
+-		st_load();
+-	q[5] = 1;
+-	if (q[6])
+-		return;
+-	PSUB_RESET(lap);
+-	native_rx_refill(0);
+-	native_rx_refill(1);
+-	PSUB_LAP(lap, 0);
+-	pc_reset(&b.pn);
+-	b.index = q[16];
+-	b.phase = q[17];
+-	b.chain = q[30];
+-	b.mode = ppe[0];
+-	b.done = 0;
+-	b.secure = 0;
+-	b.ppe_producer = ppe[10];
+-	rro_ppe_hw_load(&b);
+-	b.ppe_pending = 0;
+-	b.st_wcid = 0xffffffff;
+-	for (uint32_t n = 0; n < RRO_BATCH; n++) {
+-		PSUB_LAP(lap, 6);
+-		result = native_rro_receive_one(&b);
+-		PSUB_RESET(lap);
+-		if (result == RRO_DONE)
+-			continue;
+-		if (result == RRO_EMPTY || q[6])
+-			break;
+-		/* PPE input/completions or host ring blocked: drain once and retry. */
+-		native_rro_flush(&b);
+-		native_ppe_service();
+-		b.ppe_hw = read32(0x1fb5080c);
+-		PSUB_LAP(lap, 6);
+-		result = q[6] ? RRO_EMPTY : native_rro_receive_one(&b);
+-		PSUB_RESET(lap);
+-		if (result != RRO_DONE)
+-			break;
+-	}
+-	native_rro_flush(&b);
+-	/* ppe[10] now equals b.ppe_producer. */
+-	rro_ppe_hw_save(&b);
+-	PSUB_LAP(lap, 6);
+-}
+-
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-parse.h b/package/firmware/an7552-npu-firmware/src/rx-parse.h
+index 30d0eb9ba9..10cc7cdc8f 100644
+--- a/package/firmware/an7552-npu-firmware/src/rx-parse.h
++++ b/package/firmware/an7552-npu-firmware/src/rx-parse.h
+@@ -17,7 +17,7 @@ enum rx_parse_result {
+ 	RX_PARSE_PROTOCOL
+ };
+ /* Conservative fast-path classifier. All other frames retain the Linux path. */
+-static enum rx_parse_result rx_parse_view(struct pkt_view *v,
++__attribute__((noinline)) static enum rx_parse_result rx_parse_view(struct pkt_view *v,
+ 					  uint32_t length, uint32_t reason,
+ 					  struct rx_metadata *out)
+ {
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+index bb83e48c4a..4ee415e4d4 100644
+--- a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+@@ -5,7 +5,7 @@
+ /* Replay entry word access, through the batch cache when one is given. */
+ #define EG(i) (pc ? pc_get(pc, (i)) : entry[i])
+ #define ES(i, value) do { if (pc) pc_set(pc, (i), (value)); else entry[i] = (value); } while (0)
+-static uint32_t native_rx_security_view(struct pkt_view *v, uint32_t length,
++__attribute__((noinline)) static uint32_t native_rx_security_view(struct pkt_view *v, uint32_t length,
+ 					uint32_t *cookie, struct pn_cache *pc)
+ {
+ 	uint32_t d0, d1, d2, d4, offset = 32, fc = 0, seq = 0, tid = 0, wcid,
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/mutate-upsplit.py b/package/firmware/an7552-npu-firmware/src/tests/mutate-upsplit.py
+index c7cfa25ef0..90557a8e69 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/mutate-upsplit.py
++++ b/package/firmware/an7552-npu-firmware/src/tests/mutate-upsplit.py
+@@ -42,7 +42,7 @@ MUTANTS = [
+      "\t\tif (!eligible) {\n"),
+     ("M8 retried record counted again",
+      "\t\t\tif (!retry)\n\t\t\t\tq[27]++;\n",
+-     "\t\t\tq[27]++;\n"),
++     "\t\t\t(void)retry;\n\t\t\tq[27]++;\n"),
+     ("M9 error record treated as a frame",
+      "\tif (class & UR_ERROR) {\n",
+      "\tif (0 && (class & UR_ERROR)) {\n"),
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c b/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c
+index 0d36a3113a..34fd6d4c3c 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/ppe-cache.c
+@@ -30,15 +30,10 @@ static uint32_t read32(uint32_t address)
+ #include "../rx-security.c.inc"
+ #include "../rx-parse.h"
+ #define RX_STATE_MIRROR 0
+-#define RX_REFILL_MIN 0U
+ #define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
+ #include "../rro.c.inc"
+-/* Core 0 pops PPE return entries concurrently on hardware; these tests run
+- * one pop inside every core 1 service call (tests/ppe-split.c interleaves
+- * the two harts).
+- */
+-#define PPE_SPLIT_CORE0_HOOK() native_ppe_pop()
+ #include "../ppe.c.inc"
++#include "../upsplit.c.inc"
+ 
+ static void map(uint32_t address, size_t length)
+ {
+@@ -69,7 +64,7 @@ static uint32_t hw_consume(uint32_t n)
+ 	return taken;
+ }
+ 
+-/* One receive batch as native_rro_receive() runs it: load, queue, save. */
++/* One core 1 call as native_up_back() runs it: load, queue, save. */
+ static uint32_t batch(uint32_t frames, uint32_t *pending)
+ {
+ 	struct rro_batch b;
+@@ -101,7 +96,7 @@ int main(void)
+ 	(void)native_rx_security;
+ 	(void)native_ppe_submit;
+ 	map(AN7552_NPU_BASE, 4096);
+-	map(0x3e900000, 0x2000);
++	map(0x3e900000, 0x3000);
+ 	map(0x442f0000, 0x10000);
+ 	map(0x1fb50000, 4096);
+ 	ppe()[0] = 2;
+@@ -146,7 +141,7 @@ int main(void)
+ 			(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+ 
+ 		q[4] = 0;
+-		native_rro_receive();
++		native_up_back();
+ 		assert(RX_PPE_CACHE[1] == RX_PPE_STALE);
+ 	}
+ 	puts("PASS: PPE index cache: about one read per ring lap, re-read when full, never overruns");
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/ppe-split.c b/package/firmware/an7552-npu-firmware/src/tests/ppe-split.c
+deleted file mode 100644
+index 670073c5e8..0000000000
+--- a/package/firmware/an7552-npu-firmware/src/tests/ppe-split.c
++++ /dev/null
+@@ -1,513 +0,0 @@
+-/* SPDX-License-Identifier: MIT */
+-/* PPE return queue split between core 0 (pop) and core 1 (consume).
+- *
+- * Two-hart interleaving model: core 0, core 1 and the host/PPE run as
+- * threads, but a seeded scheduler lets exactly one of them run between two
+- * shared-memory accesses, so every run is deterministic. Stores of the two
+- * harts to the split queue go through a store buffer that commits in random
+- * order except across barrier(), which models the weak ordering a missing
+- * fence would expose.
+- *
+- * Checked: every hardware entry is processed exactly once and in order; an
+- * entry that cannot be delivered (Linux ring full) waits at the tail; the
+- * Linux stop sequence (q[13]=0 only with an empty queue and core 0 idle);
+- * a restart sees no stale entries; a bad token sets q[3]=4 and stops pops.
+- */
+-#include <assert.h>
+-#include <pthread.h>
+-#include <stdint.h>
+-#include <stdio.h>
+-#include <string.h>
+-#include <sys/mman.h>
+-#include "../protocol.h"
+-
+-enum { CORE0, CORE1, HOST, ACTORS };
+-
+-static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+-static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+-static int turn = HOST;
+-static int alive[ACTORS] = { 1, 1, 1 };
+-static unsigned weight[ACTORS] = { 4, 4, 2 };
+-static __thread int self = HOST;
+-static uint64_t rng = 0x7552531a2026ULL;
+-static int stop_cores;
+-
+-static uint32_t rnd(void)
+-{
+-	rng ^= rng << 13;
+-	rng ^= rng >> 7;
+-	rng ^= rng << 17;
+-	return (uint32_t)(rng >> 11);
+-}
+-
+-/* Per-hart store buffers for the split queue words. */
+-#define SB 64
+-struct pending {
+-	volatile uint32_t *p;
+-	uint32_t v;
+-};
+-static struct pending sb[2][SB];
+-static int sbn[2];
+-
+-static void commit(int c, int i)
+-{
+-	/* Stores to one word stay in program order. */
+-	for (int j = 0; j < i; j++)
+-		if (sb[c][j].p == sb[c][i].p) {
+-			i = j;
+-			break;
+-		}
+-	*sb[c][i].p = sb[c][i].v;
+-	memmove(&sb[c][i], &sb[c][i + 1], (sbn[c] - i - 1) * sizeof(sb[c][0]));
+-	sbn[c]--;
+-}
+-
+-static void drain(int c)
+-{
+-	while (sbn[c])
+-		commit(c, 0);
+-}
+-
+-static void yield(void)
+-{
+-	unsigned total = 0, r;
+-	int next;
+-
+-	for (int c = 0; c < 2; c++)
+-		if (sbn[c] && !(rnd() % 3))
+-			commit(c, rnd() % sbn[c]);
+-	for (int a = 0; a < ACTORS; a++)
+-		total += alive[a] ? weight[a] : 0;
+-	if (!total)
+-		return;
+-	r = rnd() % total;
+-	for (next = 0; next < ACTORS; next++) {
+-		unsigned w = alive[next] ? weight[next] : 0;
+-
+-		if (r < w)
+-			break;
+-		r -= w;
+-	}
+-	if (next == self)
+-		return;
+-	turn = next;
+-	pthread_cond_broadcast(&cv);
+-	while (turn != self)
+-		pthread_cond_wait(&cv, &mu);
+-}
+-
+-/* What hart c would read (its own buffered store first). */
+-static uint32_t view(int c, volatile uint32_t *p)
+-{
+-	for (int i = sbn[c] - 1; i >= 0; i--)
+-		if (sb[c][i].p == p)
+-			return sb[c][i].v;
+-	return *p;
+-}
+-
+-static uint32_t split_ld(volatile uint32_t *p)
+-{
+-	yield();
+-	return self < 2 ? view(self, p) : *p;
+-}
+-
+-static void split_st(volatile uint32_t *p, uint32_t v)
+-{
+-	yield();
+-	if (self >= 2) {
+-		*p = v;
+-		return;
+-	}
+-	if (sbn[self] == SB)
+-		commit(self, 0);
+-	sb[self][sbn[self]].p = p;
+-	sb[self][sbn[self]].v = v;
+-	sbn[self]++;
+-}
+-
+-static void barrier(void)
+-{
+-	yield();
+-	if (self < 2)
+-		drain(self);
+-}
+-
+-/* PPE return queue model: registers fe4 (count), fe0 (status), fdc
+- * (metadata); writing 0x80000000 to fe0 acknowledges the front entry.
+- */
+-#define FIFO 128
+-static uint32_t fifo_st[FIFO], fifo_md[FIFO];
+-static uint32_t fifo_r, fifo_w;
+-static int presented;
+-
+-static uint32_t read32(uint32_t address)
+-{
+-	yield();
+-	assert(self == CORE0);
+-	if (address == 0x1fb50fe4)
+-		return (fifo_w - fifo_r) & 65535;
+-	if (address == 0x1fb50fe0) {
+-		if (fifo_w == fifo_r)
+-			return 0;
+-		presented = 1;
+-		return fifo_st[fifo_r % FIFO];
+-	}
+-	assert(address == 0x1fb50fdc && presented);
+-	return fifo_md[fifo_r % FIFO];
+-}
+-
+-static void ppe_w32(uint32_t address, uint32_t value);
+-#define SPLIT_LD(p) split_ld(p)
+-#define SPLIT_ST(p, v) split_st(p, v)
+-#define PPE_W32(a, v) ppe_w32(a, v)
+-
+-/* Core 1 buffer ownership, reduced to what the split code relies on. */
+-static uint32_t states[AN7552_RX_BUFFER_COUNT];
+-static uint32_t done[8192], ndone, refused, host_full;
+-
+-static uint32_t st_get(uint32_t token)
+-{
+-	return states[token];
+-}
+-
+-static void native_rx_release(uint32_t token)
+-{
+-	yield();
+-	assert(self == CORE1 && states[token] == 2);
+-	states[token] = 0;
+-	done[ndone++] = token;
+-}
+-
+-static int native_rx_deliver(uint32_t token, uint32_t info)
+-{
+-	yield();
+-	assert(self == CORE1);
+-	if (host_full) {
+-		refused++;
+-		return 0;
+-	}
+-	assert(states[token] == 2);
+-	assert(info == (((token * 7) & 0x1fffff) | (1U << 29)));
+-	states[token] = 0;
+-	done[ndone++] = token;
+-	return 1;
+-}
+-
+-#include "../ppe-split.c.inc"
+-
+-static volatile uint32_t *ppe_q(void)
+-{
+-	return (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+-}
+-
+-static void ppe_w32(uint32_t address, uint32_t value)
+-{
+-	volatile uint32_t *slot;
+-	uint32_t head;
+-
+-	yield();
+-	assert(self == CORE0 && address == 0x1fb50fe0 && value == 0x80000000);
+-	assert(presented && fifo_w != fifo_r);
+-	/* Acknowledged only after the entry is stored under a published head. */
+-	head = view(CORE0, &ppe_split_ctrl()[PS_HEAD]);
+-	slot = ppe_split_slot(head - 1);
+-	assert(view(CORE0, &slot[0]) == fifo_st[fifo_r % FIFO]);
+-	assert(view(CORE0, &slot[1]) == fifo_md[fifo_r % FIFO]);
+-	fifo_r++;
+-	presented = 0;
+-}
+-
+-/* Receive side on core 1: queue frames to the PPE in batches; q[12] is
+- * published at the end of a batch, after the doorbells.
+- */
+-static uint32_t inppe[64], inppe_r, inppe_w, to_queue, next_token;
+-static uint32_t pushed[8192], npushed;
+-
+-static void core1_step(void)
+-{
+-	volatile uint32_t *q = ppe_q();
+-
+-	if (q[0] == 2 && !q[3] && to_queue && (rnd() & 1)) {
+-		uint32_t room = 63 - (inppe_w - inppe_r), k = 1 + rnd() % 6;
+-
+-		if (k > to_queue)
+-			k = to_queue;
+-		if (k > room)
+-			k = room;
+-		for (uint32_t i = 0; i < k; i++) {
+-			assert(!states[next_token]);
+-			states[next_token] = 2;
+-			inppe[inppe_w++ % 64] = next_token++;
+-		}
+-		to_queue -= k;
+-		yield();
+-		q[12] += k;
+-	}
+-	ppe_split_service(q);
+-}
+-
+-static void *core_main(void *arg)
+-{
+-	self = (int)(intptr_t)arg;
+-	pthread_mutex_lock(&mu);
+-	while (turn != self)
+-		pthread_cond_wait(&cv, &mu);
+-	while (!stop_cores) {
+-		if (self == CORE0)
+-			native_ppe_pop();
+-		else
+-			core1_step();
+-		yield();
+-	}
+-	drain(self);
+-	alive[self] = 0;
+-	turn = HOST;
+-	pthread_cond_broadcast(&cv);
+-	pthread_mutex_unlock(&mu);
+-	return NULL;
+-}
+-
+-static void hw_push(uint32_t token, int release)
+-{
+-	fifo_st[fifo_w % FIFO] =
+-		0x80000000 | (release ? 0x40000000 : 0) | token;
+-	fifo_md[fifo_w % FIFO] = (token * 7) & 0x1fffff;
+-	fifo_w++;
+-	pushed[npushed++] = token;
+-}
+-
+-/* The PPE returns forwarded frames (release) and some for Linux. */
+-static void hw_step(void)
+-{
+-	for (uint32_t n = rnd() % 4; n && inppe_r != inppe_w &&
+-				     fifo_w - fifo_r < FIFO;
+-	     n--) {
+-		uint32_t token = inppe[inppe_r++ % 64];
+-
+-		hw_push(token, token % 3 != 0);
+-	}
+-}
+-
+-static int toggle_full;
+-
+-static void host_step(void)
+-{
+-	hw_step();
+-	if (toggle_full && !(rnd() % 40))
+-		host_full = !host_full;
+-	yield();
+-}
+-
+-static void run(unsigned steps)
+-{
+-	while (steps--)
+-		host_step();
+-}
+-
+-static void set_weights(unsigned c0, unsigned c1, unsigned host)
+-{
+-	weight[CORE0] = c0;
+-	weight[CORE1] = c1;
+-	weight[HOST] = host;
+-}
+-
+-/* Linux native_ppe_start(): q cleared, producer index, mode 2. */
+-static void ppe_start(void)
+-{
+-	volatile uint32_t *q = ppe_q();
+-
+-	for (int i = 0; i < 16; i++)
+-		q[i] = 0;
+-	q[10] = 7;
+-	q[0] = 2;
+-}
+-
+-/* Committed (memory) state of the split queue. */
+-static uint32_t mem(uint32_t word)
+-{
+-	return ppe_split_ctrl()[word];
+-}
+-
+-static uint32_t session_pushed, session_done;
+-
+-static void session_begin(void)
+-{
+-	session_pushed = npushed;
+-	session_done = ndone;
+-}
+-
+-/* Processed entries of this session are a prefix of the returned ones. */
+-static void check_order(void)
+-{
+-	assert(ndone - session_done <= npushed - session_pushed);
+-	for (uint32_t i = session_done; i < ndone; i++)
+-		assert(done[i] == pushed[session_pushed + i - session_done]);
+-}
+-
+-static void wait_for(volatile uint32_t *word, uint32_t value, unsigned limit,
+-		     int must)
+-{
+-	unsigned n = 0;
+-
+-	while (*word != value && n++ < limit)
+-		host_step();
+-	assert(!must || *word == value);
+-}
+-
+-/* Linux native_ppe_stop() after q[12] reached 0 or timed out: q[0]=0 and
+- * wait for q[13]==0. When it reads 0, core 0 must be idle and the queue
+- * empty, and nothing may be published afterwards.
+- */
+-static void stop_and_check(void)
+-{
+-	volatile uint32_t *q = ppe_q();
+-	uint32_t head;
+-
+-	q[0] = 0;
+-	wait_for(&q[13], 0, 400000, 1);
+-	head = mem(PS_HEAD);
+-	assert(head == mem(PS_TAIL));
+-	assert(!mem(PS_ACTIVE) && !mem(PS_ENABLE));
+-	run(3000);
+-	assert(!q[13] && mem(PS_HEAD) == head && mem(PS_TAIL) == head);
+-}
+-
+-int main(void)
+-{
+-	volatile uint32_t *q = ppe_q();
+-	pthread_t threads[2];
+-	uint32_t dropped, popped, head;
+-
+-	assert(mmap((void *)(uintptr_t)AN7552_NPU_BASE, 4096,
+-		    PROT_READ | PROT_WRITE,
+-		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1,
+-		    0) == (void *)(uintptr_t)AN7552_NPU_BASE);
+-	(void)native_ppe_pop;
+-	ppe_split_boot(0);
+-	ppe_split_boot(1);
+-	pthread_mutex_lock(&mu);
+-	for (int c = 0; c < 2; c++)
+-		assert(!pthread_create(&threads[c], NULL, core_main,
+-				       (void *)(intptr_t)c));
+-
+-	/* A: 3000 frames, varying speeds, Linux ring full now and then. */
+-	ppe_start();
+-	session_begin();
+-	next_token = 1;
+-	to_queue = 3000;
+-	toggle_full = 1;
+-	for (unsigned round = 0; ndone - session_done < 3000; round++) {
+-		static const unsigned w[][3] = {
+-			{ 4, 4, 2 }, { 6, 1, 3 }, { 6, 0, 3 }, { 1, 6, 2 },
+-			{ 2, 2, 2 },
+-		};
+-
+-		assert(round < 400);
+-		set_weights(w[round % 5][0], w[round % 5][1], w[round % 5][2]);
+-		run(3000);
+-		/* A stale slot read behind a published head shows up as an
+-		 * already released token: q[3]=4.
+-		 */
+-		assert(!q[3]);
+-		check_order();
+-	}
+-	set_weights(4, 4, 2);
+-	toggle_full = 0;
+-	host_full = 0;
+-	wait_for(&q[12], 0, 100000, 1);
+-	check_order();
+-	assert(!q[3] && q[2] == 3000 && q[9] == 3000 &&
+-	       q[14] + q[15] == 3000 && q[15] == 1000);
+-	assert(refused > 0 && mem(PS_FULL) > 0 &&
+-	       ppe_split_ctrl()[PS_PEAK] == PPE_SPLIT_ENTRIES);
+-	printf("A: 3000 entries in order, %u deliveries refused and retried, "
+-	       "%u full-queue stops\n", refused, mem(PS_FULL));
+-
+-	/* B: normal stop with frames in flight. */
+-	session_begin();
+-	to_queue = 200;
+-	run(1500);
+-	q[0] = 3;
+-	wait_for(&q[12], 0, 400000, 1);
+-	to_queue = 0;
+-	check_order();
+-	assert(ndone - session_done == npushed - session_pushed);
+-	for (uint32_t t = 0; t < next_token; t++)
+-		assert(!states[t]);
+-	stop_and_check();
+-	assert(!mem(PS_DROPPED));
+-	printf("B: drained stop, %u entries, q[13]=0 with an empty queue\n",
+-	       ndone - session_done);
+-
+-	/* C: drain times out while core 1 is starved: entries left behind. */
+-	ppe_start();
+-	session_begin();
+-	to_queue = 400;
+-	host_full = 1;
+-	run(2000);
+-	set_weights(6, 0, 3);
+-	run(4000);
+-	assert(view(CORE0, &ppe_split_ctrl()[PS_HEAD]) != mem(PS_TAIL));
+-	q[0] = 3;
+-	wait_for(&q[12], 0, 2000, 0);
+-	assert(q[12]);
+-	set_weights(4, 4, 2);
+-	stop_and_check();
+-	check_order();
+-	host_full = 0;
+-	dropped = mem(PS_DROPPED);
+-	assert(dropped > 0);
+-	popped = fifo_r;
+-	run(3000);
+-	assert(fifo_r == popped);
+-	printf("C: timed-out drain, %u stale entries dropped before q[13]=0\n",
+-	       dropped);
+-
+-	/* D: restart after C: Linux resets the hardware ring and the buffer
+-	 * states (rro_setup), no stale entry may surface.
+-	 */
+-	fifo_r = fifo_w;
+-	inppe_r = inppe_w;
+-	for (uint32_t t = 0; t < AN7552_RX_BUFFER_COUNT; t++)
+-		states[t] = 0;
+-	ppe_start();
+-	session_begin();
+-	next_token = 4000;
+-	to_queue = 500;
+-	for (unsigned n = 0; ndone - session_done < 500; n++) {
+-		assert(n < 200);
+-		run(3000);
+-	}
+-	check_order();
+-	for (uint32_t i = session_done; i < ndone; i++)
+-		assert(done[i] >= 4000);
+-	assert(mem(PS_DROPPED) == dropped);
+-	printf("D: restart, 500 new entries, no stale ones\n");
+-
+-	/* E: a bad token stops the split path with q[3]=4. */
+-	session_begin();
+-	next_token = 4600;
+-	to_queue = 300;
+-	run(2000);
+-	hw_push(6000, 1);
+-	to_queue = 100;
+-	wait_for(&q[3], 4, 400000, 1);
+-	run(500);
+-	popped = fifo_r;
+-	head = view(CORE0, &ppe_split_ctrl()[PS_HEAD]);
+-	run(5000);
+-	assert(fifo_r == popped && mem(PS_HEAD) == head);
+-	check_order();
+-	assert(pushed[session_pushed + ndone - session_done] == 6000);
+-	assert(q[7] == (0xc0000000 | 6000));
+-	printf("E: bad token -> q[3]=4, pops stopped\n");
+-
+-	stop_cores = 1;
+-	while (alive[CORE0] || alive[CORE1])
+-		yield();
+-	pthread_mutex_unlock(&mu);
+-	for (int c = 0; c < 2; c++)
+-		pthread_join(threads[c], NULL);
+-	puts("PASS: PPE split: exactly-once in-order pops, full ring retry, stop/restart handshake, bad token stop");
+-	return 0;
+-}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-batch.c b/package/firmware/an7552-npu-firmware/src/tests/rx-batch.c
+deleted file mode 100644
+index 17e971d842..0000000000
+--- a/package/firmware/an7552-npu-firmware/src/tests/rx-batch.c
++++ /dev/null
+@@ -1,358 +0,0 @@
+-/* SPDX-License-Identifier: MIT */
+-#include <assert.h>
+-#include <stdint.h>
+-#include <stdio.h>
+-#include <string.h>
+-#include <sys/mman.h>
+-#include "../protocol.h"
+-
+-static int revoke_during_identity_check;
+-static int ppe_ready;
+-
+-static void barrier(void)
+-{
+-	__sync_synchronize();
+-}
+-
+-static uint32_t read32(uint32_t address)
+-{
+-	/* A single token-0 PPE completion, optionally delayed by the test. */
+-	if (address == 0x1fb50fe4) {
+-		volatile uint32_t *ppe =
+-			(void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+-
+-		return ppe_ready && *(volatile uint32_t *)0x1fb50808 == 1 &&
+-		       !ppe[2];
+-	}
+-	if (address == 0x1fb50fe0)
+-		return 0x80000000;
+-
+-	return *(volatile uint32_t *)(uintptr_t)address;
+-}
+-
+-__attribute__((unused)) static uint32_t packet_word(volatile uint8_t *p)
+-{
+-	return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
+-	       (uint32_t)p[3] << 24;
+-}
+-
+-#include "../pn.c.inc"
+-#include "../rx-security.c.inc"
+-#include "../rx-parse.h"
+-
+-__attribute__((unused)) static uint32_t packet_mac_low(volatile uint8_t *p)
+-{
+-	return packet_word(p);
+-}
+-
+-__attribute__((unused)) static uint32_t packet_mac_high(volatile uint8_t *p)
+-{
+-	/* Model Linux revoking authorization after station[0] was read. */
+-	if (revoke_during_identity_check)
+-		*(volatile uint32_t *)(uintptr_t)(AN7552_STATION_NPU + 64) = 0;
+-	return p[4] | (uint32_t)p[5] << 8;
+-}
+-
+-/* Model Linux revoking authorization after the identity check passed. */
+-#define RX_TEST_AFTER_IDENTITY_CHECK()                                        \
+-	do {                                                                  \
+-		if (revoke_during_identity_check)                             \
+-			*(volatile uint32_t *)(uintptr_t)(AN7552_STATION_NPU + \
+-							  64) = 0;            \
+-	} while (0)
+-/* Host tests only map the uncached alias. */
+-/* Tests inspect the DDR state words directly. */
+-#define RX_STATE_MIRROR 0
+-/* Every refill reads the ring; tests/rx-refill.c covers the gate. */
+-#define RX_REFILL_MIN 0U
+-#define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
+-#include "../rro.c.inc"
+-/* Core 0 pops PPE return entries concurrently on hardware; these tests run
+- * one pop inside every core 1 service call (tests/ppe-split.c interleaves
+- * the two harts).
+- */
+-#define PPE_SPLIT_CORE0_HOOK() native_ppe_pop()
+-#include "../ppe.c.inc"
+-
+-static const struct {
+-	uint32_t address;
+-	size_t length;
+-} regions[] = {
+-	{ AN7552_NPU_BASE, 4096 },
+-	{ 0x3e900000, 0x2000 },		/* local SRAM: PPE index cache */
+-	{ 0x44110000, 0xa0000 },
+-	{ 0x441b0000, 0x30000 },
+-	{ 0x442a0000, 0x10000 },
+-	{ 0x442c0000, 0x40000 },
+-	{ 0x44e00000, 4096 },
+-	{ 0x49000000, 0x30000 },
+-	{ 0x49200000, 4096 },
+-	{ 0x49300000, 4096 },
+-	{ 0x200d4000, 0x5000 },
+-	{ 0x1ec0d000, 4096 },
+-	{ 0x1fb50000, 4096 },
+-};
+-
+-static volatile uint32_t *control(void)
+-{
+-	return (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+-}
+-
+-static volatile uint32_t *ppe_control(void)
+-{
+-	return (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
+-}
+-
+-static volatile uint32_t *data_control(void)
+-{
+-	return (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL);
+-}
+-
+-static void reset(void)
+-{
+-	volatile uint32_t *q = control();
+-
+-	for (unsigned int i = 0; i < sizeof(regions) / sizeof(regions[0]); i++)
+-		memset((void *)(uintptr_t)regions[i].address, 0, regions[i].length);
+-	revoke_during_identity_check = 0;
+-	ppe_ready = 0;
+-	q[0] = 0x89010000;
+-	q[1] = AN7552_RX_RING_COUNT;
+-	q[4] = 1;
+-	q[18] = 0x89300000;
+-	*rx_words(q[18]) = AN7552_RX_RING_COUNT - 2;
+-	for (uint32_t band = 0; band < 2; band++) {
+-		volatile uint32_t *data = data_control() + band * 16;
+-
+-		data[0] = 0x89000000 + band * 0x8000;
+-		data[1] = AN7552_RX_RING_COUNT;
+-		data[4] = 0x200d4500 + band * 0x4000;
+-		data[5] = AN7552_RX_RING_COUNT - 2;
+-		data[6] = AN7552_RX_RING_COUNT - 1;
+-		data[11] = 1800;
+-	}
+-	for (uint32_t i = 0; i < AN7552_RX_RING_COUNT; i++)
+-		rx_words(AN7552_RX_COMPLETE_HOST)[i * 4 + 3] = 15U << 28;
+-	for (uint32_t i = 0; i < 2; i++) {
+-		volatile uint32_t *host = rx_words(0x89000000) + i * 4;
+-
+-		host[0] = 0x89200000 + i * 256;
+-		host[1] = 1800U << 16;
+-		host[2] = (1234 + i) << 16;
+-	}
+-	ppe_control()[0] = 2;
+-	rx_words(0x842f0000)[1] = 0x80000000;
+-	pn_entry(2)[0] = 1;
+-	pn_entry(2)[1] = 9;
+-	*rx_words(AN7552_STATION_HOST + 64) = 1;
+-}
+-
+-static void packet(uint32_t token, int fragment)
+-{
+-	volatile uint32_t *p = rx_words(AN7552_RX_BUFFER_HOST + token * 2048);
+-	volatile uint8_t *bytes = (void *)p;
+-	volatile uint32_t *ring = rx_words(AN7552_RX_COMPLETE_HOST) + token * 4;
+-
+-	/* Authorized CCMP TCP data, station 2, TID 5, ascending sequence/PN. */
+-	p[0] = 0x10000000 | 160;
+-	p[1] = 0x800f0002;
+-	p[2] = 0x00040080;
+-	p[3] = 1U << 16;
+-	p[8] = 0x4188;
+-	p[10] = (5U << 16) | ((0x123 + token) << 4);
+-	p[12] = token + 1;
+-	bytes[96] = 2;
+-	bytes[108] = 8;
+-	bytes[110] = 0x45;
+-	bytes[113] = 50;
+-	bytes[119] = 6;
+-	bytes[142] = 0x50;
+-	if (fragment)
+-		bytes[116] = 0x20;
+-	ring[0] = AN7552_RX_BUFFER_HOST + token * 2048;
+-	ring[1] = (160U << 16) | (1U << 30);
+-	ring[2] = (AN7552_RX_TOKEN_BASE + token) << 16;
+-	ring[3] = 0;
+-	rx_words(AN7552_RX_STATE_HOST)[token] = 1;
+-}
+-
+-static void test_revocation(void)
+-{
+-	reset();
+-	packet(0, 0);
+-	revoke_during_identity_check = 1;
+-	native_rro_receive();
+-	assert(!*rx_words(AN7552_STATION_HOST + 64));
+-	assert(!ppe_control()[1] && !ppe_control()[12]);
+-	assert(control()[2] == 1 && control()[7] == 1);
+-	assert(!control()[6] && !rx_words(AN7552_RX_STATE_HOST)[0]);
+-}
+-
+-static void assert_ordered_delivery(void)
+-{
+-	assert(control()[2] == 2 && control()[7] == 2);
+-	assert(ppe_control()[1] == 1 && ppe_control()[2] == 1);
+-	assert(!ppe_control()[12] && !ppe_control()[3] && !control()[6]);
+-	assert(rx_words(0x89200000)[12] == 1);
+-	assert(rx_words(0x89200100)[12] == 2);
+-	assert(!rx_words(AN7552_RX_STATE_HOST)[0]);
+-	assert(!rx_words(AN7552_RX_STATE_HOST)[1]);
+-	/* Retries must reuse saved security checks, not reject the same PN. */
+-	assert((rx_words(0x842f9000)[0] & 15) == 1);
+-	assert((rx_words(0x842f9010)[0] & 15) == 1);
+-}
+-
+-static void test_ordering(int delayed, int host_full)
+-{
+-	reset();
+-	packet(0, 0);
+-	packet(1, 1);
+-	ppe_ready = !delayed;
+-	if (host_full)
+-		data_control()[5] = 0;
+-	native_rro_receive();
+-	if (delayed || host_full) {
+-		assert(!control()[2] && control()[16] == 1);
+-		assert(ppe_control()[12] == 1);
+-		assert((rx_words(AN7552_RX_STATE_HOST)[0] & 255) == 2);
+-		assert((rx_words(AN7552_RX_STATE_HOST)[1] & 255) == 1);
+-		/* No progress must remain bounded and leave both buffers owned. */
+-		native_rro_receive();
+-		assert(!control()[2] && ppe_control()[12] == 1);
+-		ppe_ready = 1;
+-		data_control()[5] = AN7552_RX_RING_COUNT - 2;
+-		native_rro_receive();
+-	}
+-	/* A main-loop service also exposes overtaking in the unfixed code. */
+-	native_ppe_service();
+-	assert_ordered_delivery();
+-}
+-
+-static void test_security_accounting(int ppe_full)
+-{
+-	reset();
+-	packet(0, !ppe_full);
+-	if (ppe_full)
+-		rx_words(0x842f0000)[1] = 0;
+-	else
+-		data_control()[5] = 0;
+-	native_rro_receive();
+-	assert(!control()[7] && !control()[2]);
+-	assert(control()[23] == 1);
+-	native_rro_receive();
+-	assert(!control()[7] && control()[23] == 1);
+-	/* Complete the cached packet without losing or doubling its count. */
+-	rx_words(0x842f0000)[1] = 0x80000000;
+-	data_control()[5] = AN7552_RX_RING_COUNT - 2;
+-	native_rro_receive();
+-	ppe_ready = 1;
+-	native_ppe_service();
+-	assert(control()[7] == 1 && control()[2] == 1);
+-	assert(control()[23] == 1 && !control()[24] && !control()[6]);
+-	assert((rx_words(0x842f9000)[0] & 15) == 1);
+-	native_rro_receive();
+-	assert(control()[23] == 1);
+-}
+-
+-/* A buffer following a non-final one carries payload, not a descriptor:
+- * even if its bytes look like a valid secure frame, it must not be parsed,
+- * must not advance replay counters and must reach Linux in order.
+- */
+-static void test_continuation(void)
+-{
+-	volatile uint32_t *ring = rx_words(AN7552_RX_COMPLETE_HOST);
+-	uint32_t low, high;
+-
+-	reset();
+-	ppe_ready = 1;
+-	packet(0, 0);
+-	packet(1, 0);
+-	ring[1] = 160U << 16;			/* first buffer, more follows */
+-	rx_words(AN7552_RX_BUFFER_HOST + 2048)[12] = 0x7fffffff;	/* bogus PN */
+-	low = pn_entry(2)[4 + 5 * 2];
+-	high = pn_entry(2)[5 + 5 * 2];
+-	native_rro_receive();
+-	native_ppe_service();
+-	assert(control()[7] == 2 && !control()[6]);
+-	assert(!ppe_control()[1]);		/* nothing went to the PPE */
+-	assert(control()[2] == 2);		/* both delivered to Linux */
+-	/* Only the first buffer's real PN (1) may be recorded. */
+-	assert(pn_entry(2)[4 + 5 * 2] == 1 && pn_entry(2)[5 + 5 * 2] == 0);
+-	(void)low;
+-	(void)high;
+-	assert(!control()[30]);			/* chain closed by the last buffer */
+-}
+-
+-/* Two stations in one batch: station identity words are cached per wcid,
+- * so the second frame must be checked against its own station.
+- */
+-static void test_station_cache(void)
+-{
+-	volatile uint32_t *p = rx_words(AN7552_RX_BUFFER_HOST + 2048);
+-	volatile uint32_t *station3 = rx_words(AN7552_STATION_HOST + 3 * 32);
+-	volatile uint8_t *bytes = (void *)p;
+-	struct rx_metadata parsed;
+-	struct pkt_view view;
+-
+-	reset();
+-	packet(0, 0);
+-	packet(1, 0);
+-	p[1] = 0x800f0003;
+-	pn_entry(3)[0] = 1;
+-	pn_entry(3)[1] = 9;
+-	pv_init(&view, bytes, 160);
+-	assert(rx_parse_view(&view, 160, 0, &parsed) == RX_PARSE_OK &&
+-	       parsed.wcid == 3);
+-	bytes[parsed.offset + 6] = 0x11;
+-	bytes[parsed.offset + 7] = 0x22;
+-	bytes[parsed.offset + 8] = 0x33;
+-	bytes[parsed.offset + 9] = 0x44;
+-	bytes[parsed.offset + 10] = 0x55;
+-	bytes[parsed.offset + 11] = 0x66;
+-	station3[1] = 0;
+-	station3[2] = 0x44332211;
+-	station3[3] = 0x6655;
+-	station3[0] = 1;
+-	rx_words(0x842f0000 + 32)[1] = 0x80000000;
+-	native_rro_receive();
+-	assert(control()[7] == 2 && !control()[6] && !control()[27]);
+-	assert(ppe_control()[1] == 2 && ppe_control()[12] == 2);
+-	/* The same frames with station 3 revoked: the second goes to Linux. */
+-	reset();
+-	packet(0, 0);
+-	packet(1, 0);
+-	p[1] = 0x800f0003;
+-	pn_entry(3)[0] = 1;
+-	pn_entry(3)[1] = 9;
+-	for (uint32_t i = 0; i < 6; i++)
+-		bytes[parsed.offset + 6 + i] = 0x11 * (i + 1);
+-	station3[1] = 0;
+-	station3[2] = 0x44332211;
+-	station3[3] = 0x6655;
+-	station3[0] = 0;
+-	rx_words(0x842f0000 + 32)[1] = 0x80000000;
+-	native_rro_receive();
+-	assert(ppe_control()[1] == 1 && ppe_control()[12] == 1);
+-}
+-
+-int main(void)
+-{
+-	for (unsigned int i = 0; i < sizeof(regions) / sizeof(regions[0]); i++) {
+-		void *address = (void *)(uintptr_t)regions[i].address;
+-
+-		assert(mmap(address, regions[i].length, PROT_READ | PROT_WRITE,
+-			    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+-			    -1, 0) == address);
+-	}
+-	(void)native_pn_service;
+-	test_revocation();
+-	test_ordering(0, 0);
+-	test_ordering(1, 0);
+-	test_ordering(0, 1);
+-	test_security_accounting(0);
+-	test_security_accounting(1);
+-	test_continuation();
+-	test_station_cache();
+-	puts("PASS: RX batch revocation, ordering, backpressure, security accounting, continuation buffers and per-station identity cache");
+-	return 0;
+-}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c b/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
+index 2ad0f2aaf8..8daa6e8c80 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
+@@ -35,28 +35,32 @@ __attribute__((unused)) static uint32_t packet_mac_high(volatile uint8_t *p)
+ /* Host tests only map the uncached alias. */
+ /* Tests inspect the DDR state words directly. */
+ #define RX_STATE_MIRROR 0
+-/* Every refill reads the ring; tests/rx-refill.c covers the gate. */
+-#define RX_REFILL_MIN 0U
+ #define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
+ #include "../rro.c.inc"
+-/* Core 0 pops PPE return entries concurrently on hardware; these tests run
+- * one pop inside every core 1 service call (tests/ppe-split.c interleaves
+- * the two harts).
+- */
+-#define PPE_SPLIT_CORE0_HOOK() native_ppe_pop()
+ #include "../ppe.c.inc"
++#include "../upsplit.c.inc"
+ static void map(uint32_t address, size_t length)
+ {
+ 	assert(mmap((void *)(uintptr_t)address, length, PROT_READ | PROT_WRITE,
+ 		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1,
+ 		    0) == (void *)(uintptr_t)address);
+ }
++/* One receive round: core 1 starts the pipeline (or finishes earlier
++ * records), core 0 produces the records, core 1 consumes them.
++ */
++static struct up_front front;
++static void receive(void)
++{
++	native_up_back();
++	native_up_front(&front);
++	native_up_back();
++}
+ int main(void)
+ {
+ 	volatile uint32_t *q, *data, *ring, *host, *free_ids, *states;
+ 	volatile uint8_t *packet;
+ 	map(AN7552_NPU_BASE, 4096);
+-	map(0x3e900000, 0x2000);	/* local SRAM: PPE index cache */
++	map(0x3e900000, 0x3000);	/* local SRAM: PPE index cache, records */
+ 	map(0x44010000, 0xf0000);
+ 	map(0x441b0000, 0x30000);
+ 	map(0x442c0000, 0x40000);
+@@ -106,17 +110,19 @@ int main(void)
+ 	packet = (void *)rx_words(AN7552_RX_BUFFER_HOST);
+ 	for (uint32_t i = 0; i < 64; i++)
+ 		packet[i] = i;
+-	native_rro_receive();
++	up_init(0);
++	up_init(1);
++	receive();
+ 	assert(!q[6] && q[7] == 1 && q[2] == 1 && q[16] == 1);
+ 	assert(!memcmp((void *)packet, (void *)rx_words(0x89200000), 64));
+ 	assert((rx_words(q[0])[2] >> 16) == 1234);
+ 	assert(states[0] == 0 && free_ids[0] == 0 && q[21] == 1 &&
+ 	       q[22] == AN7552_RX_BUFFER_COUNT);
+ 	assert(read32(0x1ec0d1a8) == 1);
+-	native_rro_receive();
++	receive();
+ 	assert(q[7] == 1);
+ 	*(volatile uint32_t *)(uintptr_t)0x200d450c = 1;
+-	native_rro_receive();
++	receive();
+ 	assert(states[1] == 1 && q[20] == 2);
+ 	assert(rx_words(AN7552_RX_DATA_RING_HOST +
+ 			(AN7552_RX_RING_COUNT - 1) * 16)[0] ==
+@@ -154,13 +160,9 @@ int main(void)
+ 	*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0xc000002b;
+ 	native_ppe_service();
+ 	assert(!ppe[3] && !ppe[12] && ppe[14] == 1 && !states[43]);
+-	/* A duplicate return while another frame is outstanding: core 0 pops
+-	 * it, core 1 rejects the token (state 0) and stops the PPE path.
+-	 */
+-	ppe[12] = 1;
+ 	*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0xc000002b;
+ 	native_ppe_service();
+-	assert(ppe[3] == 4 && ppe[12] == 1);
++	assert(ppe[3] == 4);
+ 	puts("PASS: RX copy, token translation, source recycle, refill and empty ring");
+ 	return 0;
+ }
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-refill.c b/package/firmware/an7552-npu-firmware/src/tests/rx-refill.c
+deleted file mode 100644
+index 038119c288..0000000000
+--- a/package/firmware/an7552-npu-firmware/src/tests/rx-refill.c
++++ /dev/null
+@@ -1,217 +0,0 @@
+-/* SPDX-License-Identifier: MIT */
+-/* Refill gate: fewer reads of the radio DMA index, same ring ownership. */
+-#include <assert.h>
+-#include <stdint.h>
+-#include <stdio.h>
+-#include <string.h>
+-#include <sys/mman.h>
+-#include "../protocol.h"
+-static uint32_t ring_reads;
+-static void barrier(void)
+-{
+-	__sync_synchronize();
+-}
+-static uint32_t read32(uint32_t address)
+-{
+-	if (address == 0x200d450c || address == 0x200d850c)
+-		ring_reads++;
+-	return *(volatile uint32_t *)(uintptr_t)address;
+-}
+-__attribute__((unused)) static uint32_t packet_word(volatile uint8_t *p)
+-{
+-	return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+-	       ((uint32_t)p[3] << 24);
+-}
+-#include "../pn.c.inc"
+-#include "../rx-security.c.inc"
+-#include "../rx-parse.h"
+-__attribute__((unused)) static uint32_t packet_mac_low(volatile uint8_t *p)
+-{
+-	return packet_word(p);
+-}
+-__attribute__((unused)) static uint32_t packet_mac_high(volatile uint8_t *p)
+-{
+-	return p[4] | (uint32_t)p[5] << 8;
+-}
+-/* The SRAM state mirror and gate counters are mapped here. */
+-#define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
+-#include "../rro.c.inc"
+-/* Core 0 pops PPE return entries concurrently on hardware; these tests run
+- * one pop inside every core 1 service call (tests/ppe-split.c interleaves
+- * the two harts).
+- */
+-#define PPE_SPLIT_CORE0_HOOK() native_ppe_pop()
+-#include "../ppe.c.inc"
+-
+-#define N AN7552_RX_RING_COUNT
+-static volatile uint32_t *consumer_reg = (void *)(uintptr_t)0x200d450c;
+-static volatile uint32_t *q, *data;
+-
+-static void map(uint32_t address, size_t length)
+-{
+-	assert(mmap((void *)(uintptr_t)address, length, PROT_READ | PROT_WRITE,
+-		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1,
+-		    0) == (void *)(uintptr_t)address);
+-}
+-
+-static uint32_t room(void)
+-{
+-	return (*consumer_reg + N - data[6] - 1) % N;
+-}
+-
+-static uint32_t refill_checked(void)
+-{
+-	uint32_t before = room(), producer = data[6], reads = ring_reads;
+-	uint32_t posted;
+-
+-	native_rx_refill(0);
+-	posted = (data[6] + N - producer) % N;
+-	/* Never post into slots the radio still owns. */
+-	assert(posted <= before);
+-	assert(posted <= RX_REFILL_BUDGET);
+-	/* Posting requires a fresh read of the consumer index. */
+-	assert(!posted || ring_reads == reads + 1);
+-	assert(!q[6]);
+-	return posted;
+-}
+-
+-/* The radio consumes k slots, taking their tokens; completions report
+- * consumed tokens later, in order, and release them.
+- */
+-static uint32_t fifo[N], fifo_head, fifo_tail;
+-static void radio_consume(uint32_t k)
+-{
+-	for (uint32_t i = 0; i < k; i++) {
+-		volatile uint32_t *d = rx_words(AN7552_RX_DATA_RING_HOST +
+-						*consumer_reg * 16);
+-
+-		fifo[fifo_tail] = (d[2] >> 16) - AN7552_RX_TOKEN_BASE;
+-		fifo_tail = (fifo_tail + 1) % N;
+-		*consumer_reg = (*consumer_reg + 1) % N;
+-	}
+-}
+-static void complete(uint32_t k)
+-{
+-	for (uint32_t i = 0; i < k; i++) {
+-		uint32_t token = fifo[fifo_head];
+-
+-		assert(fifo_head != fifo_tail);
+-		assert(token < AN7552_RX_BUFFER_COUNT && st_get(token) == 1);
+-		rx_refill_note(0);
+-		native_rx_release(token);
+-		fifo_head = (fifo_head + 1) % N;
+-	}
+-}
+-
+-static uint32_t rng = 7;
+-static uint32_t rnd(uint32_t n)
+-{
+-	rng = rng * 1103515245 + 12345;
+-	return (rng >> 8) % n;
+-}
+-
+-int main(void)
+-{
+-	volatile uint32_t *free_ids, *states, *ring;
+-	uint32_t token = 0, reads, consumed_pending = 0;
+-
+-	map(0x3e900000, 0x4000);
+-	map(0x442c0000, 0x40000);
+-	map(0x200d4000, 0x5000);
+-	(void)native_pn_service;
+-	(void)native_ppe_submit;
+-	(void)native_rx_deliver;
+-	(void)native_rro_receive;
+-	q = (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+-	data = (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL);
+-	free_ids = rx_words(AN7552_RX_FREE_HOST);
+-	states = rx_words(AN7552_RX_STATE_HOST);
+-	ring = rx_words(AN7552_RX_DATA_RING_HOST);
+-	/* Linux setup: band 0 ring full with tokens 0..N-2, rest free. */
+-	for (; token < N - 1; token++) {
+-		ring[token * 4 + 0] = AN7552_RX_BUFFER_HOST + token * 2048;
+-		ring[token * 4 + 2] = (AN7552_RX_TOKEN_BASE + token) << 16;
+-		states[token] = 1;
+-	}
+-	for (uint32_t i = 0; i < AN7552_RX_BUFFER_COUNT; i++)
+-		free_ids[i] = i;
+-	q[20] = token;
+-	q[21] = 0;
+-	q[22] = AN7552_RX_BUFFER_COUNT - token;
+-	data[4] = 0x200d4500;
+-	data[6] = N - 1;
+-	data[8] = 0;
+-	data[11] = 1800;
+-	data[4 + 16] = 0x200d8500;
+-	data[6 + 16] = N - 1;
+-	memset((void *)(uintptr_t)(RX_STATE_SRAM + AN7552_RX_BUFFER_COUNT),
+-	       0x5a, 16);	/* SRAM is not cleared at boot */
+-	st_load();
+-
+-	/* Full ring, no completions: no PCIe reads until the idle limit. */
+-	reads = ring_reads;
+-	for (uint32_t i = 0; i < RX_REFILL_IDLE - 1; i++)
+-		assert(!refill_checked());
+-	assert(ring_reads == reads);
+-	assert(!refill_checked() && ring_reads == reads + 1);
+-
+-	/* Below the completion threshold nothing is read. */
+-	radio_consume(5);
+-	complete(5);
+-	reads = ring_reads;
+-	assert(!refill_checked() && ring_reads == reads);
+-	radio_consume(RX_REFILL_MIN - 5);
+-	complete(RX_REFILL_MIN - 5);
+-	assert(refill_checked() == RX_REFILL_MIN && ring_reads == reads + 1);
+-
+-	/* Completions beyond one budget are carried to the next calls. */
+-	radio_consume(100);
+-	complete(100);
+-	reads = ring_reads;
+-	assert(refill_checked() == 32 && refill_checked() == 32 &&
+-	       refill_checked() == 32);
+-	assert(ring_reads == reads + 3);
+-	assert(!refill_checked() && ring_reads == reads + 3);	/* 4 owed */
+-	for (uint32_t i = 0; i < RX_REFILL_IDLE; i++)
+-		refill_checked();
+-	assert(room() == 0);
+-
+-	/* Random radio: consumption runs ahead of completions (reordering
+-	 * holds buffers). The ring is never overrun and always recovers.
+-	 */
+-	for (uint32_t step = 0; step < 200000; step++) {
+-		uint32_t r = rnd(4), k;
+-
+-		/* Alternate bursts with a near-full steady state. */
+-		uint32_t burst = (step / 20000) & 1 ? N : 9;
+-
+-		if (r == 0) {
+-			k = rnd((N - 1 - room()) + 1);
+-			k = k < burst ? k : rnd(burst);
+-			radio_consume(k);
+-			consumed_pending += k;
+-		} else if (r == 1 && consumed_pending) {
+-			k = rnd(consumed_pending) + 1;
+-			complete(k);
+-			consumed_pending -= k;
+-		} else {
+-			refill_checked();
+-		}
+-	}
+-	complete(consumed_pending);
+-	for (uint32_t i = 0; i < 4 * RX_REFILL_IDLE && room(); i++)
+-		refill_checked();
+-	assert(room() == 0);
+-	/* Every token is in exactly one place: ring or free list. */
+-	{
+-		uint32_t posted = 0;
+-
+-		for (uint32_t t = 0; t < AN7552_RX_BUFFER_COUNT; t++)
+-			posted += st_get(t) == 1;
+-		assert(posted == N - 1 &&
+-		       q[22] == AN7552_RX_BUFFER_COUNT - (N - 1));
+-	}
+-	printf("PASS: RX refill gate bounds ring reads and never overruns the ring (%u reads)\n",
+-	       ring_reads);
+-	return 0;
+-}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/txfree.c b/package/firmware/an7552-npu-firmware/src/tests/txfree.c
+index 75043499f7..016a66684f 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/txfree.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/txfree.c
+@@ -27,9 +27,10 @@ static void *map_at(uint32_t address, size_t length, int prot)
+ 	return p;
+ }
+ 
+-/* native_txfree() on band 1: an empty slot must be detected from its done bit
+- * without touching the radio's DMA index (PCIe); an event is taken only when
+- * the done bit and the DMA index agree.
++/* native_txfree() on band 1: an empty slot must be detected from its done
++ * bit without touching the radio's DMA index (PCIe); an event is taken only
++ * when the done bit and the DMA index agree; the event is read once into the
++ * stack and copied to the Linux buffer word by word, including an odd tail.
+  */
+ static void native_txfree_ring(void)
+ {
+@@ -38,7 +39,7 @@ static void native_txfree_ring(void)
+ 	volatile uint32_t *ring = (void *)(uintptr_t)0x442b2000U;
+ 	volatile uint32_t *event = (void *)(uintptr_t)0x44d00000U;
+ 	volatile uint32_t *host = (void *)(uintptr_t)0x44300000U;
+-	volatile uint32_t *copy = (void *)(uintptr_t)0x44310000U;
++	volatile uint8_t *copy = (void *)(uintptr_t)0x44310000U;
+ 	volatile uint32_t *regs = (void *)(uintptr_t)REGS;
+ 	struct tx_pool *p = tx_pool();
+ 	uint32_t completed = p->completed;
+@@ -67,29 +68,38 @@ static void native_txfree_ring(void)
+ 	assert(q[5] == 1 && !q[6] && !q[7]);
+ 	assert(!mprotect((void *)(uintptr_t)REGS, 0x1000,
+ 			 PROT_READ | PROT_WRITE));
+-	/* One completion of direct token 9 (buffer 2200, band 1). */
++	/* Direct tokens 9 and 10 (buffers 2200 and 2201, band 1) and host
++	 * token 3000 complete in one event of 93 bytes.
++	 */
+ 	p->token_buffer[9] = TX_TOKEN_VALID | TX_TOKEN_BAND | 2200;
+-	p->inflight[1] = 1;
+-	p->free_tokens--;
+-	p->free_buffers--;
+-	event[0] = (6U << 27) | (1U << 16);
++	p->token_buffer[10] = TX_TOKEN_VALID | TX_TOKEN_BAND | 2201;
++	p->inflight[1] = 2;
++	p->free_tokens -= 2;
++	p->free_buffers -= 2;
++	for (uint32_t i = 0; i < 24; i++)
++		event[i] = 0x01010101U * (i + 1);
++	event[0] = (6U << 27) | (3U << 16);
+ 	event[1] = 5U << 16;
+-	event[2] = 9 | (32767U << 15);
++	event[2] = 9 | (10U << 15);
++	event[3] = 3000 | (32767U << 15);
+ 	/* Done bit set but the DMA index has not moved: not taken yet. */
+-	ring[1] = (1U << 31) | (1U << 30) | (12U << 16);
++	ring[1] = (1U << 31) | (1U << 30) | (93U << 16);
+ 	regs[3] = 0;
+ 	native_txfree(1);
+ 	assert(!q[7] && !q[6] && tx_pool_token_busy(9));
+ 	regs[3] = 1;
+ 	native_txfree(1);
+ 	assert(q[7] == 1 && !q[6] && q[12] == 1 && q[2] == 1);
+-	assert(!tx_pool_token_busy(9) && p->completed == completed + 1);
+-	assert(host[1] == ((1U << 31) | (1U << 30) | (12U << 16)));
+-	assert(copy[0] == event[0] && copy[1] == event[1] &&
+-	       copy[2] == event[2]);
++	assert(q[8] == 2 && q[9] == 1);
++	assert(!tx_pool_token_busy(9) && !tx_pool_token_busy(10));
++	assert(p->completed == completed + 2 && p->inflight[1] == 0);
++	assert(host[1] == ((1U << 31) | (1U << 30) | (93U << 16)));
++	assert(!memcmp((void *)copy, (void *)event, 93));
++	assert(!copy[93] && !copy[94] && !copy[95]);
+ 	assert(ring[1] == 2048U << 16 && regs[2] == 0);
+ 	assert(*(volatile uint32_t *)(uintptr_t)0x1ec0d198U == 1);
+-	/* Next slot empty again: no further event, index unchanged. */
++	/* The next slot is empty: nothing more is taken, no index read. */
++	assert(!mprotect((void *)(uintptr_t)REGS, 0x1000, PROT_NONE));
+ 	native_txfree(1);
+ 	assert(q[7] == 1 && q[12] == 1);
+ }
+@@ -156,6 +166,6 @@ int main(void)
+ 	assert(!txfree_walk((void *)packet, 20, q, 0));
+ 	native_txfree_ring();
+ 	puts("PASS: TXFREE bounds, counts, versions, host/direct tokens and double completion");
+-	puts("PASS: TXFREE ring: empty slot needs no DMA index read, done bit and index must agree");
++	puts("PASS: TXFREE ring: empty slot needs no DMA index read, done bit and index must agree, one-pass word copy with an odd tail");
+ 	return 0;
+ }
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c b/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c
+index 5f9d070390..985095de16 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/up-pipe.c
+@@ -96,8 +96,6 @@ static uint32_t read32(uint32_t address)
+ #include "../rx-parse.h"
+ /* Tests inspect the DDR state words directly. */
+ #define RX_STATE_MIRROR 0
+-/* Every refill reads the ring; tests/rx-refill.c covers the gate. */
+-#define RX_REFILL_MIN 0U
+ #define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
+ #include "../rro.c.inc"
+ #include "../ppe.c.inc"
+@@ -108,7 +106,6 @@ static uint32_t read32(uint32_t address)
+ 			*(volatile uint32_t *)(uintptr_t)(AN7552_STATION_NPU + \
+ 							  64) = 0;            \
+ 	} while (0)
+-#define UP_CYCLE() 0U
+ #include "../upsplit.c.inc"
+ 
+ static const struct {
+@@ -204,8 +201,8 @@ static void reset(void)
+ 	pn_entry(2)[0] = 1;
+ 	pn_entry(2)[1] = 9;
+ 	*rx_words(AN7552_STATION_HOST + 64) = 1;
+-	ppe_split_boot(0);
+-	ppe_split_boot(1);
++	up_init(0);
++	up_init(1);
+ 	/* Core 1's first call: RRO active, core 0 enabled. */
+ 	back_call();
+ 	assert(control()[5] == 1 && up_ctrl()[US_ENABLE] == 1);
+@@ -246,7 +243,7 @@ static void step(void)
+ 	cur_core = 0;
+ 	up_pn_service();
+ 	front_call();
+-	up_ppe_service();
++	native_ppe_service();
+ 	back_call();
+ }
+ 
+@@ -315,7 +312,7 @@ static void test_ordering(int delayed, int host_full)
+ 		data_control()[5] = AN7552_RX_RING_COUNT - 2;
+ 		step();
+ 	}
+-	up_ppe_service();
++	native_ppe_service();
+ 	assert_ordered_delivery();
+ }
+ 
+@@ -336,7 +333,7 @@ static void test_security_accounting(int ppe_full)
+ 	data_control()[5] = AN7552_RX_RING_COUNT - 2;
+ 	step();
+ 	ppe_ready = 1;
+-	up_ppe_service();
++	native_ppe_service();
+ 	assert(control()[7] == 1 && control()[2] == 1);
+ 	assert(control()[23] == 1 && !control()[24] && !control()[6]);
+ 	assert((rx_words(0x842f9000)[0] & 15) == 1);
+@@ -355,7 +352,7 @@ static void test_continuation(void)
+ 	ring[1] = 160U << 16;			/* first buffer, more follows */
+ 	rx_words(AN7552_RX_BUFFER_HOST + 2048)[12] = 0x7fffffff;
+ 	step();
+-	up_ppe_service();
++	native_ppe_service();
+ 	assert(control()[7] == 2 && !control()[6]);
+ 	assert(!ppe_control()[1]);
+ 	assert(control()[2] == 2);
+@@ -448,7 +445,7 @@ static void test_key_change(void)
+ 	assert(pq[8] == pq[0] && pq[7] == 1 && up_ctrl()[US_EPOCH] == 1);
+ 	assert(pn_entry(2)[1] == 10 && pn_entry(2)[0] == 1);
+ 	back_call();
+-	up_ppe_service();
++	native_ppe_service();
+ 	assert(control()[7] == 2 && !control()[6] && !queued());
+ 	assert(!ppe_control()[1] && control()[2] == 2);
+ 	assert(up_ctrl()[US_STALE] == 2);
+@@ -549,8 +546,6 @@ int main(void)
+ 			    -1, 0) == address);
+ 	}
+ 	(void)native_pn_service;
+-	(void)native_rro_receive;
+-	(void)up_boot;
+ 	test_revocation();
+ 	test_ordering(0, 0);
+ 	test_ordering(1, 0);
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/up-split.c b/package/firmware/an7552-npu-firmware/src/tests/up-split.c
+index d055a39b33..d07999c00a 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/up-split.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/up-split.c
+@@ -1,13 +1,12 @@
+ /* SPDX-License-Identifier: MIT */
+ /* Upload pipeline across the two harts, whole receive path.
+  *
+- * Core 0 (pn service + native_up_front), core 1 (PPE pop/consume +
++ * Core 0 (pn service + native_up_front), core 1 (PPE service +
+  * native_up_back) and a host actor (radio, PPE, Linux) run as threads; a
+  * seeded scheduler lets exactly one run between two shared accesses, so every
+- * run is deterministic. Stores of the harts to the split queues (records and
+- * control words, also the PPE return queue) go through per-hart store buffers
+- * that commit in random order (biased to newest first) except across
+- * barrier().
++ * run is deterministic. Stores of the harts to the record queue and its
++ * control words go through per-hart store buffers that commit in random
++ * order (biased to newest first) except across barrier().
+  *
+  * The radio fills buffers posted by core 1's refill and writes completion
+  * descriptors (phase bits, EMI-limited space). The PPE consumes queued
+@@ -15,8 +14,6 @@
+  * Linux consumes its ring in order and stalls now and then.
+  *
+  * Checked:
+- *   boot probe: shared memory -> pipeline on both cores; private memory or
+- *     a silent core 0 -> single-core mode on both;
+  *   every frame leaves exactly once; forwarded frames and Linux frames are
+  *     each in radio order; a buffer is never reused while the pipeline, the
+  *     PPE or a queued record still refers to it;
+@@ -45,7 +42,6 @@ static unsigned weight[ACTORS] = { 4, 4, 3 };
+ static __thread int self = HOST;
+ static uint64_t rng = 0x7552a0b1c2d3ULL;
+ static int stop_cores;
+-static uint32_t model_cycles;
+ 
+ static uint32_t rnd(void)
+ {
+@@ -149,14 +145,32 @@ static void barrier(void)
+ 		drain(self);
+ }
+ 
+-/* PPE return registers: fe4 count, fe0 status, fdc metadata, fe0 ack. */
++/* PPE return registers: fe4 count, fe0 status, fdc metadata; the firmware
++ * acknowledges the front entry by writing 0x80000000 to fe0, which the
++ * model notices at its next register read.
++ */
+ #define FIFO 256
+ static uint32_t fifo_st[FIFO], fifo_md[FIFO], fifo_r, fifo_w;
+ static int presented;
+ 
++static void ppe_ack_poll(void)
++{
++	volatile uint32_t *fe0 = (void *)(uintptr_t)0x1fb50fe0;
++
++	if (*fe0 != 0x80000000)
++		return;
++	assert(self == CORE1 && presented && fifo_w != fifo_r);
++	fifo_r++;
++	presented = 0;
++	*fe0 = 0;
++}
++
+ static uint32_t read32(uint32_t address)
+ {
+ 	yield();
++	if (address == 0x1fb50fe4 || address == 0x1fb50fe0 ||
++	    address == 0x1fb50fdc)
++		ppe_ack_poll();
+ 	if (address == 0x1fb50fe4)
+ 		return (fifo_w - fifo_r) & 65535;
+ 	if (address == 0x1fb50fe0) {
+@@ -172,19 +186,8 @@ static uint32_t read32(uint32_t address)
+ 	return *(volatile uint32_t *)(uintptr_t)address;
+ }
+ 
+-static void ppe_w32(uint32_t address, uint32_t value);
+ #define SPLIT_LD(p) split_ld(p)
+ #define SPLIT_ST(p, v) split_st(p, v)
+-#define PPE_W32(a, v) ppe_w32(a, v)
+-#define UP_CYCLE() (++model_cycles)
+-#define UP_PROBE_TIMEOUT 3000U
+-
+-/* Boot probe against memory that is private to each hart. */
+-static int probe_private;
+-static uint32_t probe_mem[2][2];
+-#define UP_PROBE_WORD(i)                                                     \
+-	(probe_private ? &probe_mem[self][i] :                               \
+-			 &up_slot(0)[(i) ? UP_ENTRIES * UP_WORDS - 1 : 0])
+ 
+ static void check_forward(uint32_t fast, uint32_t wcid,
+ 			  volatile uint32_t *rec);
+@@ -365,20 +368,6 @@ static void ppe_step(void)
+ 	}
+ }
+ 
+-static void ppe_w32(uint32_t address, uint32_t value)
+-{
+-	volatile uint32_t *slot;
+-
+-	yield();
+-	assert(address == 0x1fb50fe0 && value == 0x80000000);
+-	assert(presented && fifo_w != fifo_r);
+-	/* Acknowledged only after the entry is stored under a published head. */
+-	slot = ppe_split_slot(view(self, &ppe_split_ctrl()[PS_HEAD]) - 1);
+-	assert(view(self, &slot[0]) == fifo_st[fifo_r % FIFO]);
+-	fifo_r++;
+-	presented = 0;
+-}
+-
+ /* ---- Linux */
+ static uint32_t lcons, hcons[2];
+ static int linux_stall, toggle_stall;
+@@ -575,15 +564,11 @@ static void pn_request(uint32_t op, uint32_t enable)
+ 
+ /* ---- the harts */
+ static struct up_front front;
+-static uint32_t boot_result[2];
+-static int boot_only, core0_silent;
+ 
+ static void core0_step(void)
+ {
+ 	volatile uint32_t *ctl = station_ctl();
+ 
+-	if (!UP_POP_CORE)
+-		native_ppe_pop();
+ 	up_pn_service();
+ 	native_up_front(&front);
+ 	if (ctl[0]) {
+@@ -598,7 +583,7 @@ static void core1_step(void)
+ {
+ 	volatile uint32_t *ctl = station_ctl();
+ 
+-	up_ppe_service();
++	native_ppe_service();
+ 	if (ctl[0]) {
+ 		barrier();
+ 		ctl[2] = 1;
+@@ -614,15 +599,8 @@ static void *core_main(void *arg)
+ 	pthread_mutex_lock(&mu);
+ 	while (turn != self)
+ 		pthread_cond_wait(&cv, &mu);
+-	if (self == CORE0 && core0_silent) {
+-		while (alive[CORE1])
+-			yield();
+-	} else {
+-		if (!boot_only)
+-			ppe_split_boot(self);
+-		boot_result[self] = up_boot(self);
+-	}
+-	while (!boot_only && !stop_cores) {
++	up_init(self);
++	while (!stop_cores) {
+ 		if (self == CORE0)
+ 			core0_step();
+ 		else
+@@ -659,36 +637,6 @@ static void join_cores(void)
+ 	pthread_mutex_lock(&mu);
+ }
+ 
+-/* Linux boot: shared words cleared, cores released. */
+-static void boot(int private_mem, int silent)
+-{
+-	memset((void *)(uintptr_t)AN7552_NPU_BASE, 0, 0x800);
+-	probe_private = private_mem;
+-	core0_silent = silent;
+-	boot_only = 1;
+-	start_cores();
+-	join_cores();
+-	boot_only = 0;
+-	core0_silent = 0;
+-}
+-
+-static void test_probe(void)
+-{
+-	/* Stale probe words from an earlier run must not matter. */
+-	up_slot(0)[0] = 0x0f0fa5a5;
+-	boot(0, 0);
+-	assert(boot_result[0] == 1 && boot_result[1] == 1);
+-	assert(mem(US_MODE) == UP_MODE_SPLIT && mem(US_MAGIC) == UP_MAGIC);
+-	boot(1, 0);
+-	assert(!boot_result[0] && !boot_result[1]);
+-	assert(mem(US_MODE) == UP_MODE_SINGLE);
+-	boot(0, 1);
+-	assert(!boot_result[1] && mem(US_MODE) == UP_MODE_SINGLE);
+-	/* A core 0 that boots late follows core 1's verdict. */
+-	assert(!up_boot(0));
+-	printf("probe: shared -> pipeline, private -> single core, silent core 0 -> single core\n");
+-}
+-
+ /* Everything handed out: radio idle, Linux and PPE drained, queue empty. */
+ static int all_done(void)
+ {
+@@ -887,12 +835,11 @@ int main(void)
+ 	map(0x1ec0d000, 4096);
+ 	map(0x1fb50000, 4096);
+ 	(void)native_pn_service;
+-	(void)native_rro_receive;
+ 	pthread_mutex_lock(&mu);
+ 
+-	test_probe();
+-
+-	/* Pipeline boot, then Linux brings up station, key, RRO, PPE. */
++	/* Linux boot: shared words cleared, station, key, RRO, PPE set up,
++	 * then the cores are released.
++	 */
+ 	memset((void *)(uintptr_t)AN7552_NPU_BASE, 0, 0x800);
+ 	station()[1] = 0;
+ 	station()[2] = cur_mac_low;
+@@ -902,9 +849,8 @@ int main(void)
+ 	pn_entry(WCID)[1] = 9;
+ 	rro_setup();
+ 	start_cores();
+-	while (mem(US_MODE) != UP_MODE_SPLIT)
++	while (mem(US_MAGIC) != UP_MAGIC)
+ 		yield();
+-	assert(mem(US_MODE) == UP_MODE_SPLIT);
+ 
+ 	test_traffic();
+ 	test_key_change();
+@@ -913,8 +859,7 @@ int main(void)
+ 
+ 	join_cores();
+ 	pthread_mutex_unlock(&mu);
+-	assert(boot_result[0] == 1 && boot_result[1] == 1);
+-	printf("PASS: upload pipeline across two harts: probe, exactly-once in-order delivery, queue-full back-pressure, key and station changes with a full queue, RRO stop/restart, buffer conservation (%u frames, %u forward checks)\n",
++	printf("PASS: upload pipeline across two harts: exactly-once in-order delivery, queue-full back-pressure, key and station changes with a full queue, RRO stop/restart, buffer conservation (%u frames, %u forward checks)\n",
+ 	       generated, forward_checks);
+ 	return 0;
+ }
+diff --git a/package/firmware/an7552-npu-firmware/src/tx-pool.c.inc b/package/firmware/an7552-npu-firmware/src/tx-pool.c.inc
+index d8c31f6cc3..6dc9bcdf07 100644
+--- a/package/firmware/an7552-npu-firmware/src/tx-pool.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/tx-pool.c.inc
+@@ -10,9 +10,7 @@
+  * The state lives in cached DDR between the stacks and the replay table; no
+  * other agent reads it.
+  */
+-#ifndef TX_POOL_ADDR
+ #define TX_POOL_ADDR 0x84104000U
+-#endif
+ #define TX_POOL_TOKENS AN7552_DIRECT_TOKENS
+ #define TX_TOKEN_VALID 0x8000U
+ #define TX_TOKEN_BAND 0x4000U
+diff --git a/package/firmware/an7552-npu-firmware/src/upsplit.c.inc b/package/firmware/an7552-npu-firmware/src/upsplit.c.inc
+index 9870e58bd3..79dd8e1b19 100644
+--- a/package/firmware/an7552-npu-firmware/src/upsplit.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/upsplit.c.inc
+@@ -10,21 +10,21 @@
+  * Stage 2, core 1 (native_up_back): take records in order, check the buffer
+  * state, check the station identity and the live key word, then queue the
+  * frame to the PPE or copy it to Linux, release buffers, refill the radio
+- * receive rings and keep the PPE return queue (ppe-split.c.inc).
++ * receive rings and pop the PPE return queue (ppe.c.inc).
+  *
+  * Why this cut: everything that reads the packet header (security + parse)
+  * stays on one core, so header words are fetched once. Everything that
+  * changes buffer ownership (state bytes, free list, refill, PPE ring, Linux
+- * ring) stays on core 1, as in ppe-split.c.inc. Core 0 never reads or writes
+- * the buffer state bytes, so the pipeline does not depend on core 0 seeing
+- * core 1's state array; core 1 checks the state of every token it is handed.
+- * The station identity check moves to core 1: core 1 reads the eligibility
+- * word right before it queues the frame anyway (the old "fast recheck"), and
+- * its per-call identity cache never spans a station quiesce because core 1
+- * skips the back half while one is in progress. Core 0 does not use the
+- * station table at all.
++ * ring) stays on core 1. Core 0 never reads or writes the buffer state
++ * bytes, so the pipeline does not depend on core 0 seeing core 1's state
++ * array; core 1 checks the state of every token it is handed. The station
++ * identity check moves to core 1: core 1 reads the eligibility word right
++ * before it queues the frame anyway (the old "fast recheck"), and its
++ * per-call identity cache never spans a station quiesce because core 1 skips
++ * the back half while one is in progress. Core 0 does not use the station
++ * table at all.
+  *
+- * Ownership (one writer per word; "reads" lists the other readers):
++ * Ownership (one writer per word; "others" lists the other readers):
+  *   state                                owner   others
+  *   RRO completion ring read index,      core 0  -
+  *     phase, chain (q[16], q[17], q[30]),
+@@ -39,20 +39,15 @@
+  *   US_TAIL, US_ENABLE, US_DROPPED, ...  core 1  core 0 (TAIL, ENABLE)
+  *   RX buffer state bytes (SRAM)         core 1  -
+  *   free list, q[20], q[21], q[22]       core 1  Linux at setup only
+- *   radio refill rings, refill gate      core 1  -
++ *   radio refill rings                   core 1  -
+  *   rx_metadata saved[1..5]              core 1  core 1 (PPE return path)
+- *   PPE ring, q[1], q[10], q[12], cache  core 1  core 0 reads q[12] (pop gate)
++ *   PPE ring, q[1], q[10], q[12], cache  core 1  -
++ *   PPE return pop (fe4/fe0/fdc)         core 1  -
+  *   Linux ring q[2], q[3], data[2], [7]  core 1  Linux
+  *   q[5] (RRO active ack), q[6] (error), core 1  Linux, core 0 reads q[6]
+  *     q[7] (frames done), q[8], q[9],
+  *     q[15], q[27] (identity mismatch)
+  *   station identity cache               core 1  (per call)
+- *   PPE return pop (fe4/fe0/fdc, 680:    core 1  (UP_POP_CORE=1, default;
+- *     PS_HEAD/ACTIVE/FULL)                       core 0 when 0)
+- *
+- * Single-core mode (probe failed or UP_SPLIT_ENABLE=0): exactly the old
+- * ownership, core 1 runs native_rro_receive() and the PN service, core 0
+- * pops PPE returns.
+  *
+  * Ordering: one FIFO, one producer, one consumer, so frames leave in the
+  * completion ring order, as with one core (a frame that cannot be handed on
+@@ -71,13 +66,13 @@
+  * stops producing once q[6] != 0.
+  *
+  * RRO stop (Linux q[4] = 0, waits for q[5] == 0): core 1 clears US_ENABLE,
+- * fences and waits until core 0 dropped US_ACTIVE (Dekker pair, as
+- * ppe_split_quiet()). Only then does it drop the queued records (US_DROPPED)
+- * and write q[5] = 0. Linux re-initialises every buffer state, the free list
+- * and the rings in rro_setup() before the next q[4] = 1, as it did for a frame
+- * parked by the single-core code. Restart: core 1 reloads the states, drops
+- * anything stale and sets US_ENABLE; core 0 reads the ring index from q[16]
+- * (zeroed by Linux) on its next call.
++ * fences and waits until core 0 dropped US_ACTIVE (Dekker pair). Only then
++ * does it drop the queued records (US_DROPPED) and write q[5] = 0. Linux
++ * re-initialises every buffer state, the free list and the rings in
++ * rro_setup() before the next q[4] = 1, as it did for a frame parked by the
++ * single-core code. Restart: core 1 reloads the states, drops anything stale
++ * and sets US_ENABLE; core 0 reads the ring index from q[16] (zeroed by
++ * Linux) on its next call.
+  *
+  * Station quiesce: core 1 runs the back half only outside the handshake and
+  * checks identity against the live table. Core 0 does not touch the table.
+@@ -88,50 +83,32 @@
+  * they differ, core 1 compares the record's cookie with entry word 1, exactly
+  * as the single-core code re-checked a parked frame.
+  *
+- * Shared memory: control words at NPU_BASE + 0x480 (debugfs row "480:"),
+- * records in SRAM at UP_RING. Both are probed at boot (up_boot()): unless
+- * core 0 and core 1 see each other's stores in the record area, the firmware
+- * keeps the single-core path (core 1 native_rro_receive(), US_MODE = 2).
++ * Shared memory: control words at NPU_BASE + 0x480 (debugfs status row
++ * "480:"), records in the SRAM at UP_RING, behind the buffer states and the
++ * PPE index cache that core 1 keeps there. Both harts see that SRAM.
+  */
+-#ifndef UP_SPLIT_ENABLE
+-#define UP_SPLIT_ENABLE 1
+-#endif
+ #define UP_ENTRIES 64U
+ #define UP_WORDS 8U
+ #define UP_RING 0x3e902800U
+ #define UP_CTRL (AN7552_NPU_BASE + 0x480U)
+ #define UP_MAGIC 0x75520a51U
+ /* Frames core 0 takes per loop iteration: download keeps priority. */
+-#ifndef UP_FRONT_BUDGET
+ #define UP_FRONT_BUDGET 16U
+-#endif
+ /* Core 0 publishes the head every UP_PUBLISH records and at the end. */
+ #define UP_PUBLISH 4U
+-/* Core 1 waits this many cycles for each boot probe answer (~5 ms). */
+-#ifndef UP_PROBE_TIMEOUT
+-#define UP_PROBE_TIMEOUT 4000000U
+-#endif
+-#define UP_PROBE_FLIP 0xa5c35a3cU
+ 
+-/* Control words. Each word has exactly one writing core. */
++/* Control words 0..7 are written by core 0 only, 8..15 by core 1 only. */
+ #define US_HEAD 0	/* core 0: records published (free running) */
+ #define US_ACTIVE 1	/* core 0: 1 while it owns the RRO ring index */
+ #define US_FULL 2	/* core 0: calls stopped by a full queue */
+ #define US_MAGIC 3	/* core 0: UP_MAGIC once booted */
+ #define US_EPOCH 4	/* core 0: PN key installs and snapshots */
+-#define US_PROBE_ACK 5	/* core 0: last probe nonce answered */
+-#define US_PROBE_A 6	/* core 0: first probe word as core 0 read it */
+-#define US_PROBE_B 7	/* core 0: last probe word as core 0 read it */
+ #define US_TAIL 8	/* core 1: records consumed (free running) */
+ #define US_ENABLE 9	/* core 1: core 0 may run the front half */
+ #define US_DROPPED 10	/* core 1: records dropped at an RRO stop */
+ #define US_PEAK 11	/* core 1: highest occupancy seen */
+-#define US_MODE 12	/* core 1: 0 probing, 1 pipeline, 2 single core */
+-#define US_PROBE 13	/* core 1: probe nonce */
+-#define US_STALE 14	/* core 1: forward verdicts dropped by a key change */
+-#define US_STOPS 15	/* core 1: completed RRO stop handshakes */
+-#define UP_MODE_SPLIT 1U
+-#define UP_MODE_SINGLE 2U
++#define US_STALE 12	/* core 1: forward verdicts dropped by a key change */
++#define US_STOPS 13	/* core 1: completed RRO stop handshakes */
+ 
+ /* Record words. 1..5 line up with rx_metadata() saved[1..5] so that
+  * rx_deliver_words() reads either.
+@@ -155,25 +132,19 @@
+ _Static_assert(UP_WORDS == 8 && (UP_ENTRIES & (UP_ENTRIES - 1)) == 0,
+ 	       "record queue layout");
+ _Static_assert(UP_FRONT_BUDGET <= UP_ENTRIES, "front batch fits the queue");
+-/* Local SRAM: buffer states, refill gate, PPE cache, sub-profile, records. */
+-_Static_assert(RX_STATE_SRAM + AN7552_RX_BUFFER_COUNT + 24 <= 0x3e902000U,
++/* Local SRAM: buffer states, PPE index cache, records. */
++_Static_assert(RX_STATE_SRAM + AN7552_RX_BUFFER_COUNT + 8 <= UP_RING,
+ 	       "receive state area");
+-_Static_assert(0x3e902000U + 16 * 4 <= UP_RING, "sub-profile words");
+ _Static_assert(UP_RING + UP_ENTRIES * UP_WORDS * 4 <= 0x3e903000U,
+ 	       "records fit local SRAM");
+-/* 0x480-0x4ff is unused by Linux (zeroed at boot only) and the firmware. */
++/* 0x480-0x4bf is unused by Linux (zeroed at boot only) and the firmware. */
+ _Static_assert(UP_CTRL + 16 * 4 <= AN7552_NPU_BASE + 0x4c0U,
+ 	       "control row 480");
+ 
+-#ifndef UP_CYCLE
+-static inline uint32_t up_cycle(void)
+-{
+-	uint32_t c;
+-
+-	__asm__ volatile("csrr %0, mcycle" : "=r"(c) : : "memory");
+-	return c;
+-}
+-#define UP_CYCLE() up_cycle()
++/* Host tests route the shared accesses through a weak-memory model. */
++#ifndef SPLIT_LD
++#define SPLIT_LD(p) (*(p))
++#define SPLIT_ST(p, v) (*(p) = (v))
+ #endif
+ 
+ static inline volatile uint32_t *up_ctrl(void)
+@@ -187,87 +158,28 @@ static inline volatile uint32_t *up_slot(uint32_t index)
+ 	       (index % UP_ENTRIES) * UP_WORDS;
+ }
+ 
+-#ifndef UP_PROBE_WORD
+-#define UP_PROBE_WORD(i) (&up_slot(0)[(i) ? UP_ENTRIES * UP_WORDS - 1 : 0])
+-#endif
+-
+-/* Boot, before AN7552_MAGIC. Linux zeroed 0x000-0x7ff before releasing the
+- * cores. Core 1 writes a nonce to the first and last record word, core 0
+- * reports what it read and writes them back flipped; two rounds. Returns
+- * nonzero when this core runs the pipeline. Both cores return the same
+- * answer: core 0 waits for core 1's US_MODE.
++/* Boot, before AN7552_MAGIC: each core clears its own words. Linux zeroed
++ * 0x000-0x7ff before releasing the cores and enables the RRO only after
++ * both announced AN7552_MAGIC.
+  */
+-__attribute__((unused)) static uint32_t up_boot(uint32_t core)
++__attribute__((unused)) static void up_init(uint32_t core)
+ {
+ 	volatile uint32_t *s = up_ctrl();
+-	volatile uint32_t *first = UP_PROBE_WORD(0), *last = UP_PROBE_WORD(1);
+-	uint32_t mode, seen = 0, ok = UP_SPLIT_ENABLE, n, prev = 0;
+ 
+ 	if (!core) {
+ 		s[US_HEAD] = 0;
+ 		s[US_ACTIVE] = 0;
+ 		s[US_FULL] = 0;
+ 		s[US_EPOCH] = 0;
+-		s[US_PROBE_ACK] = 0;
+-		s[US_PROBE_A] = 0;
+-		s[US_PROBE_B] = 0;
+ 		s[US_MAGIC] = UP_MAGIC;
+-		for (;;) {
+-			mode = SPLIT_LD(&s[US_MODE]);
+-			if (mode)
+-				break;
+-			n = SPLIT_LD(&s[US_PROBE]);
+-			if (!n || n == seen)
+-				continue;
+-			barrier();
+-			SPLIT_ST(&s[US_PROBE_A], SPLIT_LD(first));
+-			SPLIT_ST(&s[US_PROBE_B], SPLIT_LD(last));
+-			SPLIT_ST(first, SPLIT_LD(first) ^ UP_PROBE_FLIP);
+-			SPLIT_ST(last, SPLIT_LD(last) ^ UP_PROBE_FLIP);
+-			barrier();
+-			SPLIT_ST(&s[US_PROBE_ACK], n);
+-			seen = n;
+-		}
+-		barrier();
+-		return mode == UP_MODE_SPLIT;
++		return;
+ 	}
+ 	s[US_TAIL] = 0;
+ 	s[US_ENABLE] = 0;
+ 	s[US_DROPPED] = 0;
+ 	s[US_PEAK] = 0;
+-	s[US_PROBE] = 0;
+ 	s[US_STALE] = 0;
+ 	s[US_STOPS] = 0;
+-	for (uint32_t round = 0; ok && round < 2; round++) {
+-		uint32_t start;
+-
+-		n = ((UP_CYCLE() * 0x9e3779b1U) ^
+-		     (round ? 0x3c3c0f0fU : 0x0f0fa5a5U)) | 1;
+-		if (n == prev)
+-			n += 2;
+-		prev = n;
+-		SPLIT_ST(first, n);
+-		SPLIT_ST(last, ~n);
+-		barrier();
+-		SPLIT_ST(&s[US_PROBE], n);
+-		start = UP_CYCLE();
+-		while (SPLIT_LD(&s[US_PROBE_ACK]) != n)
+-			if (UP_CYCLE() - start > UP_PROBE_TIMEOUT) {
+-				ok = 0;
+-				break;
+-			}
+-		if (!ok)
+-			break;
+-		barrier();
+-		ok = SPLIT_LD(&s[US_PROBE_A]) == n &&
+-		     SPLIT_LD(&s[US_PROBE_B]) == ~n &&
+-		     SPLIT_LD(first) == (n ^ UP_PROBE_FLIP) &&
+-		     SPLIT_LD(last) == (~n ^ UP_PROBE_FLIP);
+-	}
+-	barrier();
+-	SPLIT_ST(&s[US_MODE], ok ? UP_MODE_SPLIT : UP_MODE_SINGLE);
+-	barrier();
+-	return ok;
+ }
+ 
+ /* ---------------------------------------------------------------- core 0 */
+@@ -300,13 +212,10 @@ static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
+ 
+ 	parsed.wcid = parsed.band = parsed.bss = 0;
+ 	parsed.offset = parsed.length = 0;
+-	PSUB_START(lap);
+ 	descriptor = rx_words(AN7552_RX_COMPLETE_HOST + b->index * 16);
+ 	d3 = descriptor[3];
+-	if ((d3 >> 28) != b->phase) {
+-		PSUB_LAP(lap, 10);
++	if ((d3 >> 28) != b->phase)
+ 		return UP_EMPTY;
+-	}
+ 	barrier();
+ 	d0 = descriptor[0];
+ 	d1 = descriptor[1];
+@@ -320,10 +229,13 @@ static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
+ 		SPLIT_ST(&rec[UR_D1], d1);
+ 		SPLIT_ST(&rec[UR_D2], d2);
+ 		SPLIT_ST(&rec[UR_CLASS], UR_ERROR);
+-		PSUB_LAP(lap, 10);
+ 		return UP_ERROR_RECORD;
+ 	}
+-	PSUB_LAP(lap, 10);
++	/* Header words are read through the cached alias without invalidating
++	 * the cache first. The free list is a FIFO of AN7552_RX_BUFFER_COUNT
++	 * (6144) tokens, so a released buffer is reused only after every other
++	 * buffer has been; by then its old lines have long been evicted.
++	 */
+ 	pv_init(&view, RX_HEADER_ALIAS(d0), length);
+ 	/* A buffer after a non-final one continues the previous MPDU. */
+ 	if (b->chain)
+@@ -332,7 +244,6 @@ static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
+ 			   0 :
+ 			   native_rx_security_view(&view, length, &cookie,
+ 						   &b->pn);
+-	PSUB_LAP(lap, 11);
+ 	b->secure += ((security & 15) == 1);
+ 	if ((security & 15) == 2)
+ 		q[24]++;
+@@ -355,7 +266,6 @@ static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
+ 			   (pv_byte(&view, source + 5) << 8) |
+ 			   (b->epoch << 16);
+ 	}
+-	PSUB_LAP(lap, 12);
+ 	SPLIT_ST(&rec[UR_D1], d1);
+ 	SPLIT_ST(&rec[UR_D2], d2);
+ 	SPLIT_ST(&rec[UR_D3], d3);
+@@ -372,14 +282,13 @@ static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
+ 		b->phase = (b->phase + 1) & 15;
+ 	}
+ 	b->done++;
+-	PSUB_LAP(lap, 13);
+ 	return UP_DONE;
+ }
+ 
+ /* Core 0, once per loop iteration, at most UP_FRONT_BUDGET frames. Never
+  * keeps a record unpublished across calls, so parking cannot lose one.
+  */
+-__attribute__((unused)) static void native_up_front(struct up_front *f)
++__attribute__((unused, noinline)) static void native_up_front(struct up_front *f)
+ {
+ 	volatile uint32_t *q =
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+@@ -387,7 +296,6 @@ __attribute__((unused)) static void native_up_front(struct up_front *f)
+ 	volatile uint32_t *s = up_ctrl();
+ 	struct up_front_batch b;
+ 	uint32_t tail, room, head, published, result = UP_EMPTY;
+-	PSUB_START(lap);
+ 
+ 	if (!SPLIT_LD(&s[US_ENABLE])) {
+ 		if (SPLIT_LD(&s[US_ACTIVE])) {
+@@ -428,10 +336,8 @@ __attribute__((unused)) static void native_up_front(struct up_front *f)
+ 	b.epoch = s[US_EPOCH];
+ 	b.secure = 0;
+ 	b.done = 0;
+-	PSUB_LAP(lap, 14);
+ 	for (uint32_t n = 0; n < room; n++) {
+ 		result = up_front_one(&b, up_slot(head));
+-		PSUB_RESET(lap);
+ 		if (result == UP_EMPTY)
+ 			break;
+ 		head++;
+@@ -444,7 +350,6 @@ __attribute__((unused)) static void native_up_front(struct up_front *f)
+ 			barrier();
+ 			SPLIT_ST(&s[US_HEAD], head);
+ 			published = head;
+-			PSUB_LAP(lap, 13);
+ 		}
+ 	}
+ 	pc_flush(&b.pn);
+@@ -464,27 +369,10 @@ __attribute__((unused)) static void native_up_front(struct up_front *f)
+ 		SPLIT_ST(&s[US_HEAD], head);
+ 	}
+ 	f->head = head;
+-	PSUB_LAP(lap, 14);
+ }
+ 
+ /* ---------------------------------------------------------------- core 1 */
+ 
+-/* Which core pops the PPE return registers in pipeline mode. Core 0 now
+- * carries the front half, so by default core 1 pops as well as consumes
+- * (the same SPSC code with one core on both sides, as the single-hart tests
+- * run it). UP_POP_CORE=0 keeps the pop on core 0 as in the single-core mode.
+- */
+-#ifndef UP_POP_CORE
+-#define UP_POP_CORE 1
+-#endif
+-
+-__attribute__((unused)) static void up_ppe_service(void)
+-{
+-	if (UP_POP_CORE)
+-		native_ppe_pop();
+-	native_ppe_service();
+-}
+-
+ struct up_back {
+ 	struct rro_batch r;	/* PPE queue state, identity cache, done */
+ 	uint32_t head, tail, published;
+@@ -555,14 +443,11 @@ static int up_back_one(struct up_back *u)
+ 	volatile uint32_t *s = up_ctrl(), *rec, *station, *entry;
+ 	uint32_t class, d1, d2, token, state, band, retry, fast, security = 0,
+ 		 mac_high;
+-	PSUB_START(lap);
+ 
+ 	if (u->tail == u->head) {
+ 		u->head = SPLIT_LD(&s[US_HEAD]);
+-		if (u->tail == u->head) {
+-			PSUB_LAP(lap, 1);
++		if (u->tail == u->head)
+ 			return UP_EMPTY;
+-		}
+ 		/* Records were published before the head that covers them. */
+ 		barrier();
+ 	}
+@@ -573,22 +458,17 @@ static int up_back_one(struct up_back *u)
+ 	token = (d2 >> 16) - AN7552_RX_TOKEN_BASE;
+ 	if (class & UR_ERROR) {
+ 		up_fail(d1, d2, token);
+-		PSUB_LAP(lap, 1);
+ 		return UP_EMPTY;
+ 	}
+ 	state = token < AN7552_RX_BUFFER_COUNT ? st_get(token) : 0;
+ 	if ((state & 255) != 1) {
+ 		up_fail(d1, d2, token);
+-		PSUB_LAP(lap, 1);
+ 		return UP_EMPTY;
+ 	}
+ 	band = (state >> 8) & 1;
+ 	/* Set when an earlier attempt on this record was blocked. */
+ 	retry = state & 0x10000;
+-	if (!retry)
+-		rx_refill_note(band);
+ 	fast = class & UR_FAST_MASK;
+-	PSUB_LAP(lap, 1);
+ 	if (fast) {
+ 		uint32_t wcid, eligible;
+ 
+@@ -616,7 +496,6 @@ static int up_back_one(struct up_back *u)
+ #ifdef UP_TEST_AFTER_IDENTITY_CHECK
+ 		UP_TEST_AFTER_IDENTITY_CHECK();
+ #endif
+-		PSUB_LAP(lap, 3);
+ 		if (fast) {
+ 			/* Key word first, then the epoch: a key install bumps
+ 			 * the epoch before it clears or rewrites the entry.
+@@ -639,7 +518,6 @@ static int up_back_one(struct up_back *u)
+ #ifdef UP_TEST_AFTER_RECHECK
+ 		UP_TEST_AFTER_RECHECK(fast, wcid, rec);
+ #endif
+-		PSUB_LAP(lap, 4);
+ 	}
+ 	if (fast) {
+ 		volatile uint32_t *saved = rx_metadata(token);
+@@ -651,11 +529,9 @@ static int up_back_one(struct up_back *u)
+ 		saved[3] = SPLIT_LD(&rec[UR_D3]);
+ 		saved[4] = security;
+ 		saved[5] = SPLIT_LD(&rec[UR_COOKIE]);
+-		PSUB_LAP(lap, 2);
+ 		if (!native_ppe_queue(&u->r, token,
+ 				      address + ((class >> 16) & 255), fast)) {
+ 			st_set(token, state | 0x10000);
+-			PSUB_LAP(lap, 5);
+ 			return UP_BLOCKED;
+ 		}
+ 		st_set(token, 2 | (band << 8));
+@@ -669,11 +545,9 @@ static int up_back_one(struct up_back *u)
+ 		native_ppe_flush(&u->r);
+ 		if (ppe[12] || !rx_deliver_words(token, band, rec, 0)) {
+ 			st_set(token, state | 0x10000);
+-			PSUB_LAP(lap, 5);
+ 			return UP_BLOCKED;
+ 		}
+ 	}
+-	PSUB_LAP(lap, 5);
+ 	u->tail++;
+ 	u->r.done++;
+ 	return UP_DONE;
+@@ -698,7 +572,7 @@ static void up_back_flush(struct up_back *u)
+ }
+ 
+ /* Core 1, once per loop iteration, outside the station quiesce. */
+-__attribute__((unused)) static void native_up_back(void)
++__attribute__((unused, noinline)) static void native_up_back(void)
+ {
+ 	volatile uint32_t *q =
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+@@ -706,7 +580,6 @@ __attribute__((unused)) static void native_up_back(void)
+ 	volatile uint32_t *s = up_ctrl();
+ 	struct up_back u;
+ 	int result;
+-	PSUB_START(lap);
+ 
+ 	if (!q[4]) {
+ 		/* Already stopped: core 0 stays idle until US_ENABLE. */
+@@ -733,10 +606,8 @@ __attribute__((unused)) static void native_up_back(void)
+ 		return;
+ 	if (!SPLIT_LD(&s[US_ENABLE]) && !up_start())
+ 		return;
+-	PSUB_RESET(lap);
+ 	native_rx_refill(0);
+ 	native_rx_refill(1);
+-	PSUB_LAP(lap, 0);
+ 	u.r.mode = ppe[0];
+ 	u.r.done = 0;
+ 	u.r.ppe_producer = ppe[10];
+@@ -749,9 +620,7 @@ __attribute__((unused)) static void native_up_back(void)
+ 	if (u.head - u.tail > s[US_PEAK])
+ 		s[US_PEAK] = u.head - u.tail;
+ 	for (uint32_t n = 0; n < RRO_BATCH; n++) {
+-		PSUB_LAP(lap, 6);
+ 		result = up_back_one(&u);
+-		PSUB_RESET(lap);
+ 		if (result == UP_DONE)
+ 			continue;
+ 		if (result == UP_EMPTY || q[6])
+@@ -760,16 +629,13 @@ __attribute__((unused)) static void native_up_back(void)
+ 		 * retry the same record.
+ 		 */
+ 		up_back_flush(&u);
+-		up_ppe_service();
++		native_ppe_service();
+ 		u.r.ppe_hw = read32(0x1fb5080c);
+-		PSUB_LAP(lap, 6);
+ 		result = q[6] ? UP_EMPTY : up_back_one(&u);
+-		PSUB_RESET(lap);
+ 		if (result != UP_DONE)
+ 			break;
+ 	}
+ 	up_back_flush(&u);
+ 	/* ppe[10] now equals u.r.ppe_producer. */
+ 	rro_ppe_hw_save(&u.r);
+-	PSUB_LAP(lap, 6);
+ }
+-- 
+2.47.3
+

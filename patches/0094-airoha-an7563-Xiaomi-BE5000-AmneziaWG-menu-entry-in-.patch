@@ -1,0 +1,26 @@
+From 94cbb909e955dac69d708bc6c39c3b0176db9bf4 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 24 Oct 2026 16:08:30 +0000
+Subject: [PATCH 094/162] airoha: an7563: Xiaomi BE5000: AmneziaWG menu entry
+ in the VPN image
+
+---
+ target/linux/airoha/image/an7563.mk | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index 5bb3088c96..e52ea9da5b 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -45,7 +45,7 @@ define Device/xiaomi_be5000-full
+   DEVICE_PACKAGES += kmod-amneziawg amneziawg-tools luci-proto-amneziawg \
+ 	luci-i18n-amneziawg-ru zapret luci-app-zapret \
+ 	https-dns-proxy luci-app-https-dns-proxy pbr luci-app-pbr amnezia-xray-core \
+-	luci-app-xray kmod-nft-tproxy \
++	luci-app-xray kmod-nft-tproxy luci-app-amneziawg-menu luci-i18n-amneziawg-menu-ru \
+ 	$(foreach lang,$(XIAOMI_BE5000_LUCI_LANGS),luci-i18n-https-dns-proxy-$(lang) \
+ 		luci-i18n-pbr-$(lang))
+   SUPPORTED_DEVICES := xiaomi,be5000
+-- 
+2.47.3
+

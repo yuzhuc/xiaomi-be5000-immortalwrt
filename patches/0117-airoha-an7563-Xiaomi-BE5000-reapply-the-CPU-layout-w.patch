@@ -1,0 +1,42 @@
+From df2ab25e651ad8b6f96b5c96b97dbed5deaf7f39 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabrmail@gmail.com>
+Date: Sun, 8 Nov 2026 19:16:35 +0000
+Subject: [PATCH 117/162] airoha: an7563: Xiaomi BE5000: reapply the CPU layout
+ when Wi-Fi appears
+
+mt7996e creates its NAPI threads and interfaces after packet_steering has
+run, at boot and whenever the NPU switch reloads the driver, so the Wi-Fi
+threads stayed on both CPUs. Run packet_steering again shortly after an
+AP or station interface is added; the stamon monitor is left out, it is
+created every few seconds.
+---
+ .../etc/hotplug.d/net/30-be5000-packet-steering | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/hotplug.d/net/30-be5000-packet-steering
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/hotplug.d/net/30-be5000-packet-steering b/target/linux/airoha/an7563/base-files/etc/hotplug.d/net/30-be5000-packet-steering
+new file mode 100644
+index 0000000000..5f757d2a81
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/hotplug.d/net/30-be5000-packet-steering
+@@ -0,0 +1,17 @@
++# Xiaomi BE5000: the Wi-Fi driver creates its NAPI threads and interfaces
++# after packet_steering has run, at boot and whenever the NPU switch reloads
++# mt7996e, so apply the CPU layout again once a Wi-Fi interface appears.
++
++[ "$ACTION" = add ] || exit 0
++
++# AP and station interfaces only; the stamon monitor comes and goes every few seconds
++case "$DEVICENAME" in
++phy*.*) ;;
++*) exit 0 ;;
++esac
++
++[ -x /usr/libexec/platform/packet-steering.sh ] || exit 0
++/etc/init.d/packet_steering enabled || exit 0
++
++# let the other interfaces of the same radio come up first
++( sleep 3; /etc/init.d/packet_steering reload ) >/dev/null 2>&1 &
+-- 
+2.47.3
+

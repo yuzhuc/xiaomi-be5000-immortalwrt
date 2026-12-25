@@ -1,0 +1,157 @@
+From a949f1f5ab0cac57d52079519004e6c9aef03870 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 25 Oct 2026 22:17:49 +0000
+Subject: [PATCH 097/162] airoha: an7563: factory MAC addresses from the stock
+ environment on the BE5000
+
+The kernel gave eth0, lan1-lan3 and eth1 random MAC addresses at every
+boot; only br-lan and wan got the factory ones, through the config and
+only on a fresh install.
+
+Map the two blocks of "art" as sub-partitions: "stock-env" (the stock
+Xiaomi U-Boot environment, read-only, parsed by the u-boot,env NVMEM
+layout with env-size 64 KiB, as its CRC covers that much) and
+"calibration" (the MT7992 EEPROM). gdm1 takes ethaddr and gdm2
+ethaddr_wan (the label address) as nvmem cells, so every port has its
+factory address whatever the network config says, after a sysupgrade
+too. The layout converts only "ethaddr" upstream: a small patch runs the
+generic mac-base parser on the other cells. board.d keeps copying the
+pair into the config for br-lan and wan, with the random fallback.
+
+Enables CONFIG_NVMEM_LAYOUT_U_BOOT_ENV: the vermagic changes.
+---
+ .../an7563/base-files/etc/board.d/02_network  | 11 ++++---
+ target/linux/airoha/an7563/config-6.18        |  1 +
+ .../linux/airoha/dts/an7563-xiaomi-be5000.dts | 33 ++++++++++++++++++-
+ ...ts-u-boot-env-support-mac-base-cells.patch | 26 +++++++++++++++
+ 4 files changed, 65 insertions(+), 6 deletions(-)
+ create mode 100644 target/linux/generic/pending-6.18/809-04-nvmem-layouts-u-boot-env-support-mac-base-cells.patch
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/board.d/02_network b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+index 6f330dd563..56f99f7155 100644
+--- a/target/linux/airoha/an7563/base-files/etc/board.d/02_network
++++ b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+@@ -15,11 +15,12 @@ an7563_setup_interfaces()
+ 		ucidef_set_interface_lan "eth0"
+ 		;;
+ 	xiaomi,be5000)
+-		# 2.5G port is WAN like on stock. The factory MACs stay in the stock
+-		# U-Boot environment, which is the first block of "art"; fall back to
+-		# a random pair kept in the config if it is gone
+-		local lan_mac=$(mtd_get_mac_ascii art ethaddr)
+-		local wan_mac=$(mtd_get_mac_ascii art ethaddr_wan)
++		# 2.5G port is WAN like on stock. The kernel takes the port MACs from
++		# the stock U-Boot environment ("stock-env", the first block of "art")
++		# through NVMEM; the same pair is kept in the config for br-lan and
++		# wan, with a random fallback when the environment is gone
++		local lan_mac=$(mtd_get_mac_ascii stock-env ethaddr)
++		local wan_mac=$(mtd_get_mac_ascii stock-env ethaddr_wan)
+ 		[ -n "$lan_mac" ] || lan_mac=$(macaddr_random)
+ 		[ -n "$wan_mac" ] || wan_mac=$(macaddr_add "$lan_mac" 1)
+ 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "eth1"
+diff --git a/target/linux/airoha/an7563/config-6.18 b/target/linux/airoha/an7563/config-6.18
+index 13ae234070..37cd8beca5 100644
+--- a/target/linux/airoha/an7563/config-6.18
++++ b/target/linux/airoha/an7563/config-6.18
+@@ -236,6 +236,7 @@ CONFIG_NO_HZ_IDLE=y
+ CONFIG_NR_CPUS=2
+ CONFIG_NVMEM=y
+ CONFIG_NVMEM_LAYOUTS=y
++CONFIG_NVMEM_LAYOUT_U_BOOT_ENV=y
+ CONFIG_NVMEM_SYSFS=y
+ CONFIG_OF=y
+ CONFIG_OF_ADDRESS=y
+diff --git a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+index 3e85ab0b21..c67db919e6 100644
+--- a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
++++ b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+@@ -142,6 +142,8 @@
+ };
+ 
+ &gdm1 {
++	nvmem-cells = <&macaddr_lan 0>;
++	nvmem-cell-names = "mac-address";
+ 	status = "okay";
+ };
+ 
+@@ -198,6 +200,33 @@
+ 			label = "ubi-data";
+ 			reg = <0x18c0000 0x5d20000>;
+ 		};
++
++		/*
++		 * The first block of "art" again: the stock Xiaomi U-Boot
++		 * environment (64 KiB with a CRC) with the factory MAC addresses.
++		 * The installer keeps it and nothing here writes it. Listed last
++		 * so that the partition numbers stay: the bootloader passes
++		 * root=/dev/mtdblock5.
++		 */
++		stock-env@80000 {
++			label = "stock-env";
++			reg = <0x80000 0x20000>;
++			read-only;
++
++			nvmem-layout {
++				compatible = "u-boot,env";
++				env-size = <0x10000>;
++
++				macaddr_lan: ethaddr {
++					#nvmem-cell-cells = <1>;
++				};
++
++				macaddr_wan: ethaddr_wan {
++					compatible = "mac-base";
++					#nvmem-cell-cells = <1>;
++				};
++			};
++		};
+ 	};
+ };
+ 
+@@ -216,8 +245,10 @@
+ };
+ 
+ &gdm2 {
+-	status = "okay";
++	nvmem-cells = <&macaddr_wan 0>;
++	nvmem-cell-names = "mac-address";
+ 	phy-handle = <&phy_2p5g>;
++	status = "okay";
+ };
+ 
+ &switch {
+diff --git a/target/linux/generic/pending-6.18/809-04-nvmem-layouts-u-boot-env-support-mac-base-cells.patch b/target/linux/generic/pending-6.18/809-04-nvmem-layouts-u-boot-env-support-mac-base-cells.patch
+new file mode 100644
+index 0000000000..e7fbdf4f99
+--- /dev/null
++++ b/target/linux/generic/pending-6.18/809-04-nvmem-layouts-u-boot-env-support-mac-base-cells.patch
+@@ -0,0 +1,26 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] nvmem: layouts: u-boot-env: support mac-base cells
++
++The layout converts only the variable named "ethaddr" into a binary MAC
++address. Vendors keep further addresses under other names: Xiaomi stores
++the WAN address of the BE5000 as "ethaddr_wan". Run the shared mac-base
++parser on every other cell, so a cell node with compatible = "mac-base"
++turns an ASCII, hex or raw value into a MAC address the same way the
++fixed-layout and ascii-env layouts do.
++
++Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
++---
++ drivers/nvmem/layouts/u-boot-env.c | 2 ++
++ 1 file changed, 2 insertions(+)
++
++--- a/drivers/nvmem/layouts/u-boot-env.c
+++++ b/drivers/nvmem/layouts/u-boot-env.c
++@@ -78,6 +78,8 @@
++ 			info.raw_len = strlen(value);
++ 			info.bytes = ETH_ALEN;
++ 			info.read_post_process = u_boot_env_read_post_process_ethaddr;
+++		} else {
+++			nvmem_layout_parse_mac_base(&info);
++ 		}
++ 
++ 		nvmem_add_one_cell(nvmem, &info);
+-- 
+2.47.3
+

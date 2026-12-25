@@ -1,0 +1,173 @@
+From fafd6b36bc9d39e43e007e5992f6188c0a77788d Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 29 Nov 2026 03:02:03 +0000
+Subject: [PATCH 148/162] airoha, mt76: restore the AN7552 RX rings after an L1
+ SER
+
+After an L1 SER under Wi-Fi upload load RX stayed dead on both bands until a reboot: the radio reported the first frames through the completion ring mt76 had just reset, so its DMA index no longer matched the index 0 the NPU firmware restarts at.
+
+Kernel 993: an7552_npu_rro_setup() takes the buffers away first and arms the data rings last. mt76 995: the L1 recovery installs the NPU rings before it enables the radio DMA.
+---
+ ...the-an7552-rings-before-enabling-dma.patch | 55 ++++++++++++
+ ...and-the-RX-buffers-to-the-radio-last.patch | 87 +++++++++++++++++++
+ 2 files changed, 142 insertions(+)
+ create mode 100644 package/kernel/mt76/patches/995-mt7996-install-the-an7552-rings-before-enabling-dma.patch
+ create mode 100644 target/linux/airoha/patches-6.18/993-net-airoha-an7552-hand-the-RX-buffers-to-the-radio-last.patch
+
+diff --git a/package/kernel/mt76/patches/995-mt7996-install-the-an7552-rings-before-enabling-dma.patch b/package/kernel/mt76/patches/995-mt7996-install-the-an7552-rings-before-enabling-dma.patch
+new file mode 100644
+index 0000000000..54377b207b
+--- /dev/null
++++ b/package/kernel/mt76/patches/995-mt7996-install-the-an7552-rings-before-enabling-dma.patch
+@@ -0,0 +1,55 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] wifi: mt76: mt7996: install the AN7552 rings before enabling DMA in L1 recovery
++
++mt7996_mac_reset_work() enabled the radio DMA first and handed the RRO,
++TXFREE and data TX rings to the AN7552 NPU afterwards. The queue reset
++before it points those rings at host memory, so for a few milliseconds
++the radio could receive through host rings that nobody reads. Stations
++keep transmitting during an L1 SER recovery, and a frame taken in that
++window leaves the ring indices where the NPU firmware does not restart:
++RX stayed dead on both bands until a reboot.
++
++Install the NPU rings while the DMA is still disabled and enable it
++afterwards.
++
++Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
++---
++--- a/mt7996/mac.c
+++++ b/mt7996/mac.c
++@@ -2817,6 +2817,21 @@
++ 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
++ 	mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
++ 
+++	/* The AN7552 NPU replaces the RRO, TXFREE and data TX rings that the
+++	 * queue reset has just pointed at host memory. Install its rings
+++	 * while the radio DMA is still off: stations keep transmitting during
+++	 * the recovery, and a frame received through a host ring moves the
+++	 * ring indices away from where the NPU firmware restarts.
+++	 */
+++	if (!ret && an7552_npu_active(dev->mt76.mmio.an7552)) {
+++		mt7996_rro_hw_init(dev);
+++		ret = mt7996_npu_rro_start(dev);
+++	}
+++	if (ret) {
+++		an7552_npu_stop(dev->mt76.mmio.an7552);
+++		dev_err(dev->mt76.dev, "NPU recovery failed: %d\n", ret);
+++	}
+++
++ 	/* enable DMA Rx/Tx and interrupt */
++ 	mt7996_dma_start(dev, false, false);
++ 
++@@ -2841,14 +2856,6 @@
++ 	}
++ 
++ 	__mt7996_npu_hw_init(dev);
++-	if (!ret && an7552_npu_active(dev->mt76.mmio.an7552)) {
++-		mt7996_rro_hw_init(dev);
++-		ret = mt7996_npu_rro_start(dev);
++-	}
++-	if (ret) {
++-		an7552_npu_stop(dev->mt76.mmio.an7552);
++-		dev_err(dev->mt76.dev, "NPU recovery failed: %d\n", ret);
++-	}
++ 
++ 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
++ 	mt7996_for_each_phy(dev, phy)
+diff --git a/target/linux/airoha/patches-6.18/993-net-airoha-an7552-hand-the-RX-buffers-to-the-radio-last.patch b/target/linux/airoha/patches-6.18/993-net-airoha-an7552-hand-the-RX-buffers-to-the-radio-last.patch
+new file mode 100644
+index 0000000000..cf7fbd5b61
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/993-net-airoha-an7552-hand-the-RX-buffers-to-the-radio-last.patch
+@@ -0,0 +1,87 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] net: airoha: an7552: hand the RX buffers to the radio last
++
++an7552_npu_rro_setup() armed the two MT7992 RRO data rings (base, size,
++CPU index) first and only then, after initialising 1536 completion
++descriptors, wrote the base of the NPU completion ring. In between the
++radio already had receive buffers while its completion ring registers
++still pointed at the ring mt76 had installed. A frame received in that
++window was reported through the old ring and moved the completion DMA
++index, so the radio continued at index N of the NPU ring while the NPU
++firmware waited for index 0 forever. Nothing was received on either band
++until a reboot.
++
++At boot no station transmits yet. After an L1 SER under upload load the
++stations transmit all the time, and every recovery ended like this: the
++radio filled the completion ring (DMA index 0x5fe) and the firmware read
++index stayed at 0.
++
++Take the buffers away from the radio before touching anything, check that
++all three rings are at index 0, and arm the data rings as the last step,
++after the completion ring and the index memory are installed.
++
++Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
++---
++--- a/drivers/net/ethernet/airoha/an7552_npu.c
+++++ b/drivers/net/ethernet/airoha/an7552_npu.c
++@@ -439,8 +439,6 @@
++ 	if (!radio)
++ 		return -ENOMEM;
++ 	ret = -EINVAL;
++-	if (readl(radio + 0x5c))
++-		goto release;
++ 	for (band = 0; band < 2; band++) {
++ 		if ((bases[band] & 15) || bases[band] < 0x80000000 ||
++ 		    bases[band] > 0xa0000000 - count * 16 ||
++@@ -452,10 +450,22 @@
++ 			ret = -ENOMEM;
++ 			goto release;
++ 		}
++-		if (readl(data_regs[band] + 12) || capacity[band] < 1536 ||
++-		    capacity[band] > 2048)
+++		if (capacity[band] < 1536 || capacity[band] > 2048)
++ 			goto release;
+++		/* Leave the radio no receive buffer until every ring below is
+++		 * in place. With a buffer it could report a frame through the
+++		 * completion ring that is still installed from before.
+++		 */
+++		writel(readl(data_regs[band] + 12), data_regs[band] + 8);
++ 	}
+++	/* The rings restart at index 0, which the firmware assumes too. */
+++	if (readl(radio + 0x5c) || readl(data_regs[0] + 12) ||
+++	    readl(data_regs[1] + 12)) {
+++		dev_err(ctx->dev, "RRO rings are not idle: %08x %08x %08x\n",
+++			readl(radio + 0x5c), readl(data_regs[0] + 12),
+++			readl(data_regs[1] + 12));
+++		goto release;
+++	}
++ 	writel(0, ctx->regs + 0x30d03c);
++ 	if (!ctx->rro_irq) {
++ 		ret = platform_get_irq(to_platform_device(ctx->dev), 5);
++@@ -499,11 +509,6 @@
++ 		writel(count - 2, control + 20);
++ 		writel(count - 1, control + 24);
++ 		writel(capacity[band], control + 44);
++-		writel(AN7552_RX_DATA_RING_HOST + band * 0x8000,
++-		       data_regs[band]);
++-		writel((readl(data_regs[band] + 4) & ~0xfffU) | count,
++-		       data_regs[band] + 4);
++-		writel(count - 2, data_regs[band] + 8);
++ 	}
++ 	for (i = 0; i < count; i++) {
++ 		void __iomem *desc =
++@@ -533,6 +538,14 @@
++ 	writel(BIT(18), ctx->regs + 0x30d030);
++ 	/* Publish receive rings before allowing the firmware to consume them. */
++ 	wmb();
+++	/* Hand the buffers to the radio last: from here on it receives. */
+++	for (band = 0; band < 2; band++) {
+++		writel(AN7552_RX_DATA_RING_HOST + band * 0x8000,
+++		       data_regs[band]);
+++		writel((readl(data_regs[band] + 4) & ~0xfffU) | count,
+++		       data_regs[band] + 4);
+++		writel(count - 2, data_regs[band] + 8);
+++	}
++ 	if (native_ppe_start(ctx))
++ 		dev_warn(ctx->dev,
++ 			 " PPE setup failed, keeping CPU receive path\n");
+-- 
+2.47.3
+

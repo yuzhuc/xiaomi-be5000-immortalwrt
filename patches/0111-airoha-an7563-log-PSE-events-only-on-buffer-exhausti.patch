@@ -1,0 +1,47 @@
+From 7a2dda5603ce4b036a5a3eb7101d579a5ce86e46 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabrmail@gmail.com>
+Date: Sat, 7 Nov 2026 09:56:11 +0000
+Subject: [PATCH 111/162] airoha: an7563: log PSE events only on buffer
+ exhaustion or drops
+
+Flow control from the CPU port fires about once a second under normal
+traffic, and logging it filled the kernel log. Count it in debugfs only
+and warn when the free queue runs empty or frames are dropped.
+---
+ .../958-net-airoha-an7563-ethernet-fixes.patch      | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/target/linux/airoha/patches-6.18/958-net-airoha-an7563-ethernet-fixes.patch b/target/linux/airoha/patches-6.18/958-net-airoha-an7563-ethernet-fixes.patch
+index 84524f762e..905204501f 100644
+--- a/target/linux/airoha/patches-6.18/958-net-airoha-an7563-ethernet-fixes.patch
++++ b/target/linux/airoha/patches-6.18/958-net-airoha-an7563-ethernet-fixes.patch
+@@ -576,7 +576,7 @@ Shutdown and PPE:
+  	for (i = 0; i < ARRAY_SIZE(intr); i++) {
+  		intr[i] = airoha_qdma_rr(qdma, REG_INT_STATUS(i));
+  		intr[i] &= irq_bank->irqmask[i];
+-@@ -2064,6 +2248,437 @@
++@@ -2064,6 +2248,440 @@
+  	}
+  }
+  
+@@ -911,10 +911,13 @@ Shutdown and PPE:
+ +		eth->pse_fc++;
+ +	if (ev & FE_INT_PSE_EXCEPTION)
+ +		eth->pse_exception++;
+-+	dev_info_ratelimited(eth->dev,
+-+			     "PSE events %08x (fq empty %u, fc drop %u, fc %u, exception %u)\n",
+-+			     st, eth->pse_fq_empty, eth->pse_fc_drop,
+-+			     eth->pse_fc, eth->pse_exception);
+++
+++	/* flow control is routine back-pressure: count it in debugfs only */
+++	if (ev & (FE_INT_PSE_FQ_EMPTY | FE_INT_PSE_FC_DROP))
+++		dev_warn_ratelimited(eth->dev,
+++				     "PSE events %08x (fq empty %u, fc drop %u, fc %u, exception %u)\n",
+++				     st, eth->pse_fq_empty, eth->pse_fc_drop,
+++				     eth->pse_fc, eth->pse_exception);
+ +}
+ +
+ +static void airoha_an7563_stall_work(struct work_struct *work)
+-- 
+2.47.3
+

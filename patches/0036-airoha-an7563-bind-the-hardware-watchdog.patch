@@ -1,0 +1,31 @@
+From f25e7e48b2269c15302bf4a227c8111c92040e93 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Thu, 15 Oct 2026 11:53:50 +0000
+Subject: [PATCH 036/162] airoha: an7563: bind the hardware watchdog
+
+---
+ target/linux/airoha/dts/an7563.dtsi | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/target/linux/airoha/dts/an7563.dtsi b/target/linux/airoha/dts/an7563.dtsi
+index e8041f64fc..fc67c8b542 100644
+--- a/target/linux/airoha/dts/an7563.dtsi
++++ b/target/linux/airoha/dts/an7563.dtsi
+@@ -328,10 +328,11 @@
+ 		};
+ 
+ 		watchdog@1fbf0100 {
+-			compatible = "airoha,en7523-wdt";
+-			reg = <0x1fbf0100 0x38>;
++			compatible = "airoha,en7523-wdt", "airoha,en7581-wdt";
++			reg = <0x1fbf0100 0x3c>;
+ 
+-			clocks = <&sys_hclk>;
++			/* The faster bus clock errs towards a longer timeout. */
++			clocks = <&scu EN7523_CLK_BUS>;
+ 			clock-names = "bus";
+ 		};
+ 
+-- 
+2.47.3
+

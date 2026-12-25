@@ -1,0 +1,69 @@
+From 489b4e7f711751270e90cde4f05371eee6e90fb0 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 16:04:18 +0000
+Subject: [PATCH 068/162] airoha: an7563: sample the ubi-data blocks on a
+ normal Xiaomi BE5000 boot
+
+Every boot read the UBI EC header of all erase blocks of ubi-data before
+attaching it: one dd and one hexdump per block, about 2.5 s for 745
+blocks on the device. Read one block in 16 first (about 0.2 s) and
+attach straight away when they show a single UBI image and no other
+data; the stock leftovers an install from stock leaves span hundreds of
+contiguous blocks. Anything else, or a failed attach, takes the full
+read as before.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../base-files/lib/upgrade/be5000-ubi.sh      | 29 ++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh b/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh
+index 63e995663c..fcf42a1865 100644
+--- a/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh
++++ b/target/linux/airoha/an7563/base-files/lib/upgrade/be5000-ubi.sh
+@@ -9,7 +9,9 @@
+ # header of every erase block first, and format the partition when it
+ # holds no UBI, more than one UBI image, or more blocks without a UBI
+ # header than UBI itself tolerates. Otherwise attach, and format if that
+-# fails.
++# fails. Reading all blocks takes about 2.5 s, so a normal boot reads one
++# block in 16 and attaches straight away when they show a single UBI
++# image and nothing else: the stock data spans hundreds of blocks.
+ 
+ BE5000_UBI_PART=ubi-data
+ 
+@@ -55,6 +57,31 @@ be5000_ubi_attach() {
+ 	maxjunk=$(( blocks / 20 ))
+ 	[ "$maxjunk" -ge 8 ] || maxjunk=8
+ 
++	i=0
++	while [ "$i" -lt "$blocks" ]; do
++		seq="$(be5000_ubi_peb_seq "$mtdnum" "$i" "$erasesize")"
++		case "$seq" in
++		-) ;;
++		x) other=1 ;;
++		*)
++			[ -n "$ours" ] || ours="$seq"
++			[ "$seq" = "$ours" ] || other=1
++			;;
++		esac
++		[ "$other" -eq 0 ] || break
++		i=$(( i + 16 ))
++	done
++	if [ -n "$ours" ] && [ "$other" -eq 0 ] &&
++	   ubiattach -m "$mtdnum" >/dev/null 2>&1; then
++		ubidev="$(nand_find_ubi "$BE5000_UBI_PART")"
++		[ -n "$ubidev" ] || return 1
++		be5000_ubi_log "attached as $ubidev (sampled)"
++		echo "$ubidev"
++		return 0
++	fi
++	ours=
++	other=0
++
+ 	i=0
+ 	while [ "$i" -lt "$blocks" ]; do
+ 		seq="$(be5000_ubi_peb_seq "$mtdnum" "$i" "$erasesize")"
+-- 
+2.47.3
+

@@ -1,0 +1,52 @@
+From bd97d11f0371c92a512bd49bfb910dcf011d4bec Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Fri, 16 Oct 2026 19:42:38 +0000
+Subject: [PATCH 053/162] airoha: an7563: make the art partition writable on
+ Xiaomi BE5000
+
+The Wi-Fi calibration block lives in art at 0xA0000. With the partition
+marked read-only, be5000-install.sh cannot move the calibration from
+OpenWrt (installed or in RAM), and a lost block cannot be restored
+without UART. Nothing writes to art on its own; the script refuses to
+erase a block that holds data. Same change in the U-Boot DTS.
+---
+ .../patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch    | 3 +--
+ target/linux/airoha/dts/an7563-xiaomi-be5000.dts               | 1 -
+ 2 files changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+index 9e184f3422..ff67677e7c 100644
+--- a/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
++++ b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+@@ -14,7 +14,7 @@ new file mode 100644
+ index 0000000..1111111
+ --- /dev/null
+ +++ b/arch/arm/dts/an7563-xiaomi-be5000.dts
+-@@ -0,0 +1,79 @@
++@@ -0,0 +1,78 @@
+ +// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ +/dts-v1/;
+ +
+@@ -84,7 +84,6 @@ index 0000000..1111111
+ +		partition@2 {
+ +			label = "art";
+ +			reg = <0x80000 0x40000>;
+-+			read-only;
+ +		};
+ +
+ +		partition@3 {
+diff --git a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+index 1f5bb9b066..371a326068 100644
+--- a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
++++ b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+@@ -171,7 +171,6 @@
+ 		partition@80000 {
+ 			label = "art";
+ 			reg = <0x80000 0x40000>;
+-			read-only;
+ 
+ 			nvmem-layout {
+ 				compatible = "fixed-layout";
+-- 
+2.47.3
+

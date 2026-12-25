@@ -1,0 +1,56 @@
+From 3fd8c286a6599ed6168aee2391731a0502f0d021 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 29 Nov 2026 05:00:01 +0000
+Subject: [PATCH 153/162] Revert "an7552-npu-firmware: refill the RX rings up
+ to 256 buffers per call"
+
+This reverts commit f9753f9edba86e4522c97946ba1cc4bf3811ca1b.
+---
+ package/firmware/an7552-npu-firmware/Makefile      |  2 +-
+ package/firmware/an7552-npu-firmware/src/rro.c.inc | 10 +---------
+ 2 files changed, 2 insertions(+), 10 deletions(-)
+
+diff --git a/package/firmware/an7552-npu-firmware/Makefile b/package/firmware/an7552-npu-firmware/Makefile
+index 9f4b730cc7..4f7c22fe40 100644
+--- a/package/firmware/an7552-npu-firmware/Makefile
++++ b/package/firmware/an7552-npu-firmware/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=an7552-npu-firmware
+ PKG_VERSION:=1
+-PKG_RELEASE:=8
++PKG_RELEASE:=7
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=COPYING
+ PKG_BUILD_DEPENDS:=riscv32-elf-gcc/host
+diff --git a/package/firmware/an7552-npu-firmware/src/rro.c.inc b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+index 0719a22a3b..bf0179acf0 100644
+--- a/package/firmware/an7552-npu-firmware/src/rro.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+@@ -61,14 +61,6 @@ __attribute__((noinline)) static void st_load(void)
+ #endif
+ }
+ 
+-/* Buffers one call may hand back to the radio. When the upload pipeline is
+- * saturated every call also takes a full batch of frames, so a budget equal
+- * to the batch only ever replaces what was just consumed and a ring that
+- * dipped stays low (the 5 GHz ring sat at 300-700 of 1535 buffers with 3000
+- * free ones in the pool).
+- */
+-#define RX_REFILL_BUDGET 256U
+-
+ static void native_rx_refill(uint32_t band)
+ {
+ 	volatile uint32_t *q =
+@@ -84,7 +76,7 @@ static void native_rx_refill(uint32_t band)
+ 		q[6] = 1;
+ 		return;
+ 	}
+-	for (uint32_t budget = 0; budget < RX_REFILL_BUDGET; budget++) {
++	for (uint32_t budget = 0; budget < 32; budget++) {
+ 		volatile uint32_t *descriptor;
+ 		uint32_t token, next = (producer + 1) % AN7552_RX_RING_COUNT;
+ 
+-- 
+2.47.3
+

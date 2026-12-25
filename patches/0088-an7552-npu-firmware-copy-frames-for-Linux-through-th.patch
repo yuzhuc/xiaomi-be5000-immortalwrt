@@ -1,0 +1,51 @@
+From a14e3104d927da2e0a186152e9f8e71985966cc1 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 24 Oct 2026 14:38:48 +0000
+Subject: [PATCH 088/162] an7552-npu-firmware: copy frames for Linux through
+ the uncached alias again
+
+Revert the cached-alias read of 2e80a4ce27. The release is bumped to 3 so
+that routers which installed release 2 from the feed get this one.
+---
+ package/firmware/an7552-npu-firmware/Makefile      |  2 +-
+ package/firmware/an7552-npu-firmware/src/rro.c.inc | 11 +++--------
+ 2 files changed, 4 insertions(+), 9 deletions(-)
+
+diff --git a/package/firmware/an7552-npu-firmware/Makefile b/package/firmware/an7552-npu-firmware/Makefile
+index ef6b53f2fa..b12b5824fd 100644
+--- a/package/firmware/an7552-npu-firmware/Makefile
++++ b/package/firmware/an7552-npu-firmware/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=an7552-npu-firmware
+ PKG_VERSION:=1
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=COPYING
+ PKG_BUILD_DEPENDS:=riscv32-elf-gcc/host
+diff --git a/package/firmware/an7552-npu-firmware/src/rro.c.inc b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+index f72a55b49a..914aeeb950 100644
+--- a/package/firmware/an7552-npu-firmware/src/rro.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+@@ -142,14 +142,9 @@ static int rx_deliver_words(uint32_t token, uint32_t band,
+ 	volatile uint32_t *q =
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+ 	volatile uint32_t *data, *host, *completion, *sidecar;
+-	/* Read the frame through the cached alias, like the header parser:
+-	 * buffers are reused in FIFO order of 6144 tokens, so no line of an
+-	 * earlier use is still cached. A cache line costs one DDR access
+-	 * instead of one per word.
+-	 */
+-	const volatile uint8_t *packet =
+-		RX_HEADER_ALIAS(AN7552_RX_BUFFER_HOST + token * 2048);
+-	volatile uint8_t *destination;
++	volatile uint8_t *packet = (void *)rx_words(AN7552_RX_BUFFER_HOST +
++						    token * 2048),
++			 *destination;
+ 	uint32_t length = (saved[1] >> 16) & 16383, producer = q[2], host_index,
+ 		 info, copied = 0;
+ 	data = (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL +
+-- 
+2.47.3
+

@@ -1,0 +1,69 @@
+#!/bin/sh
+# Build the Xiaomi BE5000 firmware from an immortalwrt source tree.
+#   sh build.sh [immortalwrt-source-dir]
+# Default source dir: the immortalwrt folder next to this one (../immortalwrt).
+# Host: Linux or WSL. Prereqs and disk/RAM needs: see immortalwrt README.
+# The 162 patches in patches/ are pabragin's BE5000 series (against OpenWrt
+# main 2026-11-20). A conflict means immortalwrt drifted from that base:
+# fix the hunk, commit, 'git am --continue'.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "${1:-$HERE/../immortalwrt}" && pwd)
+
+cd "$SRC"
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "STOP: $SRC is not a git checkout" >&2; exit 1; }
+# 1. The BE5000 patch series, in order. Patches already committed (after a
+#    stopped run) are skipped, so 'sh build.sh' resumes after a conflict.
+git checkout -B be5000-immortal
+if [ -d .git/rebase-apply ]; then
+	echo "a 'git am' is in progress: resolve it ('git am --continue' or 'git am --abort'), then re-run" >&2
+	exit 1
+fi
+total=$(ls "$HERE"/patches/*.patch | wc -l)
+n=0
+for p in "$HERE"/patches/*.patch; do
+	n=$((n+1))
+	subj=$(grep -m1 '^Subject: ' "$p" | sed 's/^Subject: \[PATCH [0-9]*\/[0-9]*\] //')
+	if git log -q -F -s --grep="$subj"; then
+		echo "[$n/$total] already applied: $(basename "$p")"
+		continue
+	fi
+	echo "[$n/$total] $(basename "$p")"
+	git am --quiet "$p" || {
+		echo "STOP: patch $n failed. Resolve the hunk ('git status' shows where), 'git am --continue', then re-run 'sh $0'." >&2
+		exit 1
+	}
+done
+
+# 2. Feeds: immortalwrt's own plus the third-party feeds that the VPN
+#    packages of config/diffconfig need. A package missing from every feed
+#    is skipped (with a warning) by 'make defconfig', so the build still works.
+# idempotent: only add the feeds if a previous run has not added them yet
+if ! grep -q '^src-git be5000-passwall' feeds.conf.default; then
+cat >> feeds.conf.default <<'EOF'
+src-git be5000-passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git
+src-git be5000-passwall-packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git
+src-git be5000-passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git
+src-git be5000-openclash https://github.com/vernesong/OpenClash.git
+src-git be5000-nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git
+src-git be5000-podkop https://github.com/itdoginfo/podkop.git
+src-git be5000-youtubeUnblock https://github.com/Waujito/youtubeUnblock.git
+EOF
+fi
+./scripts/feeds update -a
+./scripts/feeds install -a
+
+# 3. Build config: pabragin's diffconfig (CI-only lines removed).
+cp "$HERE/config/diffconfig" .config
+make defconfig -s
+
+# 4. Build.
+make -j"$(nproc 2>/dev/null || echo 4)"
+
+# 5. Collect the images next to this script.
+mkdir -p "$HERE/firmware/immortalwrt"
+cp bin/targets/airoha/an7563/openwrt-*-xiaomi_be5000-*.bin "$HERE/firmware/immortalwrt/"
+( cd "$HERE/firmware/immortalwrt" && { command -v sha256sum >/dev/null 2>&1 && sha256sum *.bin || shasum -a 256 *.bin; } > SHA256SUMS )
+echo
+echo "Images: $HERE/firmware/immortalwrt/"
+ls "$HERE/firmware/immortalwrt/"

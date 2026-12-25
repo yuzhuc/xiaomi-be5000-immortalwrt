@@ -1,0 +1,595 @@
+From 2ef2b3624fa82ff5fa7d05ae8bbed0ab7c5885e4 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabrmail@gmail.com>
+Date: Sun, 8 Nov 2026 18:03:46 +0000
+Subject: [PATCH 115/162] luci-app-be5000-temp: keep a 24-hour temperature
+ history
+
+A procd service records the CPU, SoC and Wi-Fi temperatures once a
+minute into /tmp/be5000-temp.log and keeps the last 1440 readings.
+Status -> Realtime Graphs -> Temperature draws them as a chart with the
+current, lowest and highest value of each sensor; the overview block
+links to it.
+---
+ .../config/luci-app-be5000-temp/Makefile      |   4 +-
+ .../resources/view/be5000-temp/history.js     | 201 ++++++++++++++++++
+ .../view/status/include/15_temperature.js     |   5 +
+ .../luci-app-be5000-temp/po/de/be5000-temp.po |  20 ++
+ .../luci-app-be5000-temp/po/es/be5000-temp.po |  20 ++
+ .../luci-app-be5000-temp/po/fr/be5000-temp.po |  20 ++
+ .../po/pt_BR/be5000-temp.po                   |  20 ++
+ .../luci-app-be5000-temp/po/ru/be5000-temp.po |  20 ++
+ .../po/templates/be5000-temp.pot              |  20 ++
+ .../luci-app-be5000-temp/po/uk/be5000-temp.po |  20 ++
+ .../po/zh_Hans/be5000-temp.po                 |  20 ++
+ .../root/etc/init.d/be5000-templog            |  11 +
+ .../root/usr/sbin/be5000-templog              |  40 ++++
+ .../luci/menu.d/luci-app-be5000-temp.json     |  13 ++
+ .../rpcd/acl.d/luci-app-be5000-temp.json      |   1 +
+ 15 files changed, 433 insertions(+), 2 deletions(-)
+ create mode 100644 package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/be5000-temp/history.js
+ create mode 100755 package/network/config/luci-app-be5000-temp/root/etc/init.d/be5000-templog
+ create mode 100755 package/network/config/luci-app-be5000-temp/root/usr/sbin/be5000-templog
+ create mode 100644 package/network/config/luci-app-be5000-temp/root/usr/share/luci/menu.d/luci-app-be5000-temp.json
+
+diff --git a/package/network/config/luci-app-be5000-temp/Makefile b/package/network/config/luci-app-be5000-temp/Makefile
+index 6ccbf89e2f..d27ef18169 100644
+--- a/package/network/config/luci-app-be5000-temp/Makefile
++++ b/package/network/config/luci-app-be5000-temp/Makefile
+@@ -4,11 +4,11 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=luci-app-be5000-temp
+ PKG_VERSION:=1
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ LUCI_TITLE:=LuCI temperature status for the Xiaomi BE5000
+-LUCI_DESCRIPTION:=Shows the CPU, SoC and Wi-Fi temperatures on the status page
++LUCI_DESCRIPTION:=Shows the CPU, SoC and Wi-Fi temperatures on the status page and a 24-hour history
+ LUCI_DEPENDS:=+luci-base
+ LUCI_PKGARCH:=all
+ 
+diff --git a/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/be5000-temp/history.js b/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/be5000-temp/history.js
+new file mode 100644
+index 0000000000..9bccbf800e
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/be5000-temp/history.js
+@@ -0,0 +1,201 @@
++'use strict';
++'require view';
++'require poll';
++'require fs';
++
++const LOG = '/tmp/be5000-temp.log';
++const DAY = 86400;
++
++const sensors = [
++	{ name: _('CPU'), color: '#f08c00' },
++	{ name: _('SoC'), color: '#e64980' },
++	{ name: _('Wi-Fi'), color: '#4c6ef5' }
++];
++
++/* one line per minute: "time cpu soc wifi", millidegrees or "-" */
++function parse(text) {
++	const rows = [];
++
++	(text || '').split('\n').forEach(function(line) {
++		const f = line.trim().split(/\s+/);
++		const t = parseInt(f[0]);
++
++		if (f.length < 4 || isNaN(t))
++			return;
++
++		rows.push({ t: t, v: f.slice(1, 4).map(function(x) {
++			const m = parseInt(x);
++			return isNaN(m) ? null : m / 1000;
++		}) });
++	});
++
++	if (!rows.length)
++		return rows;
++
++	const from = rows[rows.length - 1].t - DAY;
++	return rows.filter(function(r) { return r.t >= from; });
++}
++
++function svg(tag, attrs, children) {
++	const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
++
++	for (const k in attrs)
++		el.setAttribute(k, attrs[k]);
++
++	(children || []).forEach(function(c) {
++		el.appendChild(typeof c == 'string' ? document.createTextNode(c) : c);
++	});
++
++	return el;
++}
++
++function pad2(n) {
++	return (n < 10 ? '0' : '') + n;
++}
++
++function chart(rows) {
++	/* a narrower canvas on phones keeps the labels readable */
++	const W = window.innerWidth < 600 ? 480 : 800, H = W < 800 ? 240 : 260;
++	const L = 40, R = 10, T = 10, B = 26;
++	const t1 = rows[rows.length - 1].t, t0 = t1 - DAY;
++	let lo = Infinity, hi = -Infinity;
++
++	rows.forEach(function(r) {
++		r.v.forEach(function(v) {
++			if (v == null)
++				return;
++			lo = Math.min(lo, v);
++			hi = Math.max(hi, v);
++		});
++	});
++
++	const step = hi - lo > 40 ? 10 : 5;
++	lo = Math.floor(lo / step) * step;
++	hi = Math.ceil(hi / step) * step;
++	if (hi - lo < 2 * step)
++		hi = lo + 2 * step;
++
++	const x = function(t) { return L + (t - t0) / DAY * (W - L - R); };
++	const y = function(v) { return T + (hi - v) / (hi - lo) * (H - T - B); };
++	const parts = [];
++
++	for (let v = lo; v <= hi; v += step) {
++		parts.push(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v),
++			stroke: 'currentColor', 'stroke-opacity': 0.15 }));
++		parts.push(svg('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end',
++			'font-size': 12, fill: 'currentColor', 'fill-opacity': 0.7 }, [ v + '°' ]));
++	}
++
++	/* a label on every third full hour */
++	const first = new Date(t0 * 1000);
++	first.setMinutes(0, 0, 0);
++
++	for (let t = first.getTime() / 1000 + 3600; t <= t1; t += 3600) {
++		const d = new Date(t * 1000);
++
++		if (d.getHours() % 3)
++			continue;
++
++		parts.push(svg('line', { x1: x(t), x2: x(t), y1: T, y2: H - B,
++			stroke: 'currentColor', 'stroke-opacity': 0.08 }));
++		parts.push(svg('text', { x: x(t), y: H - 8, 'text-anchor': 'middle',
++			'font-size': 12, fill: 'currentColor', 'fill-opacity': 0.7 },
++			[ pad2(d.getHours()) + ':00' ]));
++	}
++
++	sensors.forEach(function(s, i) {
++		let d = '', prev = null;
++
++		rows.forEach(function(r) {
++			const v = r.v[i];
++
++			if (v == null) {
++				prev = null;
++				return;
++			}
++
++			/* no line across a gap, e.g. a reboot */
++			d += (prev == null || r.t - prev > 180 ? 'M' : 'L') +
++				x(r.t).toFixed(1) + ',' + y(v).toFixed(1);
++			prev = r.t;
++		});
++
++		if (d)
++			parts.push(svg('path', { d: d, fill: 'none', stroke: s.color,
++				'stroke-width': 2, 'stroke-linejoin': 'round' }));
++	});
++
++	return svg('svg', { viewBox: '0 0 %d %d'.format(W, H), width: '100%',
++		role: 'img', style: 'display:block;max-width:100%' }, parts);
++}
++
++function fmt(v) {
++	return v == null ? '—' : '%.1f °C'.format(v);
++}
++
++return view.extend({
++	load: function() {
++		return L.resolveDefault(fs.read(LOG), '');
++	},
++
++	update: function(box, text) {
++		const rows = parse(text);
++		const body = [];
++
++		if (!rows.length) {
++			body.push(E('p', {}, E('em', _('No readings yet: the first one appears within a minute.'))));
++		}
++		else {
++			const table = E('table', { 'class': 'table' }, [
++				E('tr', { 'class': 'tr table-titles' }, [
++					E('th', { 'class': 'th' }, _('Sensor')),
++					E('th', { 'class': 'th' }, _('Now')),
++					E('th', { 'class': 'th' }, _('Minimum')),
++					E('th', { 'class': 'th' }, _('Maximum'))
++				])
++			]);
++
++			sensors.forEach(function(s, i) {
++				const vals = rows.map(function(r) { return r.v[i]; })
++					.filter(function(v) { return v != null; });
++
++				if (!vals.length)
++					return;
++
++				/* data-title labels the cells when a theme turns rows into cards */
++				table.appendChild(E('tr', { 'class': 'tr' }, [
++					E('td', { 'class': 'td', 'data-title': _('Sensor'), 'style': 'white-space:nowrap' }, [
++						E('span', { 'style': 'color:%s'.format(s.color) }, '● '), s.name ]),
++					E('td', { 'class': 'td', 'data-title': _('Now') }, fmt(rows[rows.length - 1].v[i])),
++					E('td', { 'class': 'td', 'data-title': _('Minimum') }, fmt(Math.min.apply(null, vals))),
++					E('td', { 'class': 'td', 'data-title': _('Maximum') }, fmt(Math.max.apply(null, vals)))
++				]));
++			});
++
++			body.push(E('div', { 'style': 'padding:0.5rem 1rem' }, chart(rows)), table);
++		}
++
++		box.replaceChildren.apply(box, body);
++	},
++
++	render: function(text) {
++		const box = E('div', { 'class': 'cbi-section' });
++
++		this.update(box, text);
++
++		poll.add(L.bind(function() {
++			return L.resolveDefault(fs.read(LOG), '').then(L.bind(this.update, this, box));
++		}, this), 60);
++
++		return E('div', { 'class': 'cbi-map' }, [
++			E('h2', _('Temperature')),
++			E('div', { 'class': 'cbi-map-descr' },
++				_('The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot.')),
++			box
++		]);
++	},
++
++	handleSaveApply: null,
++	handleSave: null,
++	handleReset: null
++});
+diff --git a/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js b/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js
+index a8cf7617ee..e8bb27660d 100644
+--- a/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js
++++ b/package/network/config/luci-app-be5000-temp/htdocs/luci-static/resources/view/status/include/15_temperature.js
+@@ -47,6 +47,11 @@ return baseclass.extend({
+ 			]));
+ 		});
+ 
++		table.appendChild(E('tr', { 'class': 'tr' }, [
++			E('td', { 'class': 'td left', 'width': '33%' }, [ ' ' ]),
++			E('td', { 'class': 'td left' }, E('a', { 'href': L.url('admin/status/realtime/temperature') }, _('24-hour history')))
++		]));
++
+ 		return table;
+ 	}
+ });
+diff --git a/package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po
+index d128938963..03cd098075 100644
+--- a/package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po
+@@ -15,3 +15,23 @@ msgstr "Temperatur"
+ msgid "Wi-Fi"
+ msgstr "WLAN"
+ 
++msgid "24-hour history"
++msgstr "Verlauf über 24 Stunden"
++
++msgid "Maximum"
++msgstr "Maximum"
++
++msgid "Minimum"
++msgstr "Minimum"
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr "Noch keine Messwerte: Der erste erscheint innerhalb einer Minute."
++
++msgid "Now"
++msgstr "Jetzt"
++
++msgid "Sensor"
++msgstr "Sensor"
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr "Die letzten 24 Stunden, ein Messwert pro Minute. Der Verlauf liegt im Arbeitsspeicher und beginnt nach einem Neustart von vorn."
+diff --git a/package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po
+index 47a2bcb3ce..ec171d2212 100644
+--- a/package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po
+@@ -15,3 +15,23 @@ msgstr "Temperatura"
+ msgid "Wi-Fi"
+ msgstr "Wi-Fi"
+ 
++msgid "24-hour history"
++msgstr "Historial de 24 horas"
++
++msgid "Maximum"
++msgstr "Máximo"
++
++msgid "Minimum"
++msgstr "Mínimo"
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr "Aún no hay lecturas: la primera aparecerá en un minuto."
++
++msgid "Now"
++msgstr "Ahora"
++
++msgid "Sensor"
++msgstr "Sensor"
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr "Las últimas 24 horas, una lectura por minuto. El historial se guarda en memoria y empieza de nuevo tras reiniciar."
+diff --git a/package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po
+index a791146620..4fa1a61e88 100644
+--- a/package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po
+@@ -15,3 +15,23 @@ msgstr "Température"
+ msgid "Wi-Fi"
+ msgstr "Wi-Fi"
+ 
++msgid "24-hour history"
++msgstr "Historique sur 24 heures"
++
++msgid "Maximum"
++msgstr "Maximum"
++
++msgid "Minimum"
++msgstr "Minimum"
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr "Aucune mesure pour l’instant : la première apparaît dans la minute."
++
++msgid "Now"
++msgstr "Maintenant"
++
++msgid "Sensor"
++msgstr "Capteur"
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr "Les dernières 24 heures, une mesure par minute. L’historique est gardé en mémoire et repart de zéro après un redémarrage."
+diff --git a/package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po
+index 6ec1f707d2..fe73e70202 100644
+--- a/package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po
+@@ -15,3 +15,23 @@ msgstr "Temperatura"
+ msgid "Wi-Fi"
+ msgstr "Wi-Fi"
+ 
++msgid "24-hour history"
++msgstr "Histórico de 24 horas"
++
++msgid "Maximum"
++msgstr "Máximo"
++
++msgid "Minimum"
++msgstr "Mínimo"
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr "Ainda não há leituras: a primeira aparece em até um minuto."
++
++msgid "Now"
++msgstr "Agora"
++
++msgid "Sensor"
++msgstr "Sensor"
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr "As últimas 24 horas, uma leitura por minuto. O histórico fica na memória e recomeça após uma reinicialização."
+diff --git a/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
+index df42be6cf0..e69885f725 100644
+--- a/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
+@@ -15,3 +15,23 @@ msgstr "Температура"
+ msgid "Wi-Fi"
+ msgstr "Wi-Fi"
+ 
++msgid "24-hour history"
++msgstr "История за сутки"
++
++msgid "Maximum"
++msgstr "Максимум"
++
++msgid "Minimum"
++msgstr "Минимум"
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr "Измерений пока нет: первое появится в течение минуты."
++
++msgid "Now"
++msgstr "Сейчас"
++
++msgid "Sensor"
++msgstr "Датчик"
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr "Последние 24 часа, одно измерение в минуту. История хранится в памяти и после перезагрузки начинается заново."
+diff --git a/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot b/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
+index 3caa8054c3..21d0499a15 100644
+--- a/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
++++ b/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
+@@ -13,3 +13,23 @@ msgstr ""
+ msgid "Wi-Fi"
+ msgstr ""
+ 
++msgid "24-hour history"
++msgstr ""
++
++msgid "Maximum"
++msgstr ""
++
++msgid "Minimum"
++msgstr ""
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr ""
++
++msgid "Now"
++msgstr ""
++
++msgid "Sensor"
++msgstr ""
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr ""
+diff --git a/package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po
+index 26a280733d..8368553161 100644
+--- a/package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po
+@@ -15,3 +15,23 @@ msgstr "Температура"
+ msgid "Wi-Fi"
+ msgstr "Wi-Fi"
+ 
++msgid "24-hour history"
++msgstr "Історія за добу"
++
++msgid "Maximum"
++msgstr "Максимум"
++
++msgid "Minimum"
++msgstr "Мінімум"
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr "Вимірювань ще немає: перше з’явиться протягом хвилини."
++
++msgid "Now"
++msgstr "Зараз"
++
++msgid "Sensor"
++msgstr "Датчик"
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr "Останні 24 години, одне вимірювання на хвилину. Історія зберігається в пам’яті й після перезавантаження починається знову."
+diff --git a/package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po
+index f1d059fcfd..e9522b35b3 100644
+--- a/package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po
+@@ -15,3 +15,23 @@ msgstr "温度"
+ msgid "Wi-Fi"
+ msgstr "Wi-Fi"
+ 
++msgid "24-hour history"
++msgstr "24 小时历史"
++
++msgid "Maximum"
++msgstr "最高"
++
++msgid "Minimum"
++msgstr "最低"
++
++msgid "No readings yet: the first one appears within a minute."
++msgstr "暂无读数：第一个读数将在一分钟内出现。"
++
++msgid "Now"
++msgstr "当前"
++
++msgid "Sensor"
++msgstr "传感器"
++
++msgid "The last 24 hours, one reading a minute. The history is kept in memory and starts over after a reboot."
++msgstr "最近 24 小时，每分钟记录一次。历史保存在内存中，重启后重新开始。"
+diff --git a/package/network/config/luci-app-be5000-temp/root/etc/init.d/be5000-templog b/package/network/config/luci-app-be5000-temp/root/etc/init.d/be5000-templog
+new file mode 100755
+index 0000000000..11ea83311c
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/root/etc/init.d/be5000-templog
+@@ -0,0 +1,11 @@
++#!/bin/sh /etc/rc.common
++
++START=99
++USE_PROCD=1
++
++start_service() {
++	procd_open_instance
++	procd_set_param command /usr/sbin/be5000-templog
++	procd_set_param respawn
++	procd_close_instance
++}
+diff --git a/package/network/config/luci-app-be5000-temp/root/usr/sbin/be5000-templog b/package/network/config/luci-app-be5000-temp/root/usr/sbin/be5000-templog
+new file mode 100755
+index 0000000000..39815bed13
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/root/usr/sbin/be5000-templog
+@@ -0,0 +1,40 @@
++#!/bin/sh
++# Record the CPU, SoC and Wi-Fi temperatures once a minute.
++# The log lives in RAM and keeps the last 24 hours: "time cpu soc wifi",
++# temperatures in millidegrees, "-" when a sensor is missing.
++
++LOG=/tmp/be5000-temp.log
++KEEP=1440
++
++wifi_sensor() {
++	local d
++
++	for d in /sys/class/hwmon/hwmon*; do
++		case "$(cat "$d/name" 2>/dev/null)" in
++		mt7996*) echo "$d/temp1_input"; return ;;
++		esac
++	done
++}
++
++n=0
++wifi=
++
++while :; do
++	# the Wi-Fi driver may load later or come back under another hwmon
++	[ -r "$wifi" ] || wifi=$(wifi_sensor)
++
++	cpu=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
++	soc=$(cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null)
++	wl=
++	[ -n "$wifi" ] && wl=$(cat "$wifi" 2>/dev/null)
++
++	echo "$(date +%s) ${cpu:--} ${soc:--} ${wl:--}" >> "$LOG"
++
++	n=$((n + 1))
++	if [ "$n" -ge 60 ]; then
++		n=0
++		tail -n "$KEEP" "$LOG" > "$LOG.new" && mv "$LOG.new" "$LOG"
++	fi
++
++	sleep 60
++done
+diff --git a/package/network/config/luci-app-be5000-temp/root/usr/share/luci/menu.d/luci-app-be5000-temp.json b/package/network/config/luci-app-be5000-temp/root/usr/share/luci/menu.d/luci-app-be5000-temp.json
+new file mode 100644
+index 0000000000..5dbe48ccaa
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/root/usr/share/luci/menu.d/luci-app-be5000-temp.json
+@@ -0,0 +1,13 @@
++{
++	"admin/status/realtime/temperature": {
++		"title": "Temperature",
++		"order": 5,
++		"action": {
++			"type": "view",
++			"path": "be5000-temp/history"
++		},
++		"depends": {
++			"acl": [ "luci-app-be5000-temp" ]
++		}
++	}
++}
+diff --git a/package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json b/package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json
+index e5ecb434e2..132aa8dfb9 100644
+--- a/package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json
++++ b/package/network/config/luci-app-be5000-temp/root/usr/share/rpcd/acl.d/luci-app-be5000-temp.json
+@@ -3,6 +3,7 @@
+ 		"description": "Grant access to the temperature sensors",
+ 		"read": {
+ 			"file": {
++				"/tmp/be5000-temp.log": [ "read" ],
+ 				"/sys/class/thermal/thermal_zone*/temp": [ "read" ],
+ 				"/sys/class/hwmon/hwmon*/name": [ "read" ],
+ 				"/sys/class/hwmon/hwmon*/temp1_input": [ "read" ],
+-- 
+2.47.3
+

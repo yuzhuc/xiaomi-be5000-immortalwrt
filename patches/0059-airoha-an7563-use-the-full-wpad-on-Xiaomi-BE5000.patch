@@ -1,0 +1,33 @@
+From d487618e6d2ba06ea5ed921d0fdc4359ebaf3bc9 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 17 Oct 2026 19:27:37 +0000
+Subject: [PATCH 059/162] airoha: an7563: use the full wpad on Xiaomi BE5000
+
+wpad-basic-mbedtls is built without WNM, so bss_transition (802.11v) is
+an unknown configuration item and hostapd refuses to start the BSS with
+it. Install wpad-mbedtls instead, which also brings the rest of the
+802.11k/v support for roaming between two APs. ubi-utils is already
+pulled in by the NAND support of the target.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ target/linux/airoha/image/an7563.mk | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index cfb60198f7..24911857b1 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -22,8 +22,7 @@ define Device/xiaomi_be5000
+   DEVICE_MODEL := BE5000
+   DEVICE_DTS := an7563-xiaomi-be5000
+   DEVICE_PACKAGES := an7552-npu-firmware kmod-phy-airoha-en8811h \
+-	kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls iw ubi-utils \
+-	nand-utils
++	kmod-mt7996e kmod-mt7992-23-firmware wpad-mbedtls iw nand-utils
+   KERNEL_LOADADDR := 0x80088000
+   ARTIFACT/u-boot.bin := an7563-uboot xiaomi_be5000
+   ARTIFACTS := u-boot.bin
+-- 
+2.47.3
+

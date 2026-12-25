@@ -1,0 +1,135 @@
+From 495920f042a43f80919fa17b7a9a47426d5d8394 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Wed, 21 Oct 2026 23:33:16 +0000
+Subject: [PATCH 081/162] airoha: an7563: write the Reset failsafe U-Boot
+ environment on the BE5000
+
+Holding Reset at power-on now starts the U-Boot web failsafe: the
+bootloader image carries an environment at 0x7C000 whose bootcmd checks
+GPIO 5 first. Routers installed earlier have an empty environment.
+
+Make u-boot-env the whole erase block 0x60000-0x80000, so Linux no longer
+forces it read-only (u-boot keeps the loader, which ends at 0x4F852), and
+write the environment once at first boot when that block is empty. A
+block with any data is left alone. uboot-envtools gets the same location
+for fw_printenv and fw_setenv.
+---
+ .../uboot-envtools/files/airoha_an7563        |  23 +++++++++++++
+ .../uci-defaults/13_xiaomi-be5000-uboot-env   |  32 ++++++++++++++++++
+ .../usr/share/xiaomi-be5000/u-boot-env.bin    | Bin 0 -> 16384 bytes
+ .../linux/airoha/dts/an7563-xiaomi-be5000.dts |   7 ++--
+ 4 files changed, 59 insertions(+), 3 deletions(-)
+ create mode 100644 package/boot/uboot-tools/uboot-envtools/files/airoha_an7563
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/13_xiaomi-be5000-uboot-env
+ create mode 100644 target/linux/airoha/an7563/base-files/usr/share/xiaomi-be5000/u-boot-env.bin
+
+diff --git a/package/boot/uboot-tools/uboot-envtools/files/airoha_an7563 b/package/boot/uboot-tools/uboot-envtools/files/airoha_an7563
+new file mode 100644
+index 0000000000..0ed9edc2c7
+--- /dev/null
++++ b/package/boot/uboot-tools/uboot-envtools/files/airoha_an7563
+@@ -0,0 +1,23 @@
++#
++# Copyright (C) 2026 OpenWrt.org
++#
++
++[ -e /etc/config/ubootenv ] && exit 0
++
++touch /etc/config/ubootenv
++
++. /lib/uboot-envtools.sh
++. /lib/functions.sh
++
++board=$(board_name)
++
++case "$board" in
++xiaomi,be5000)
++	ubootenv_add_mtd "u-boot-env" "0x1c000" "0x4000" "0x20000"
++	;;
++esac
++
++config_load ubootenv
++config_foreach ubootenv_add_app_config
++
++exit 0
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/13_xiaomi-be5000-uboot-env b/target/linux/airoha/an7563/base-files/etc/uci-defaults/13_xiaomi-be5000-uboot-env
+new file mode 100644
+index 0000000000..4decf29c51
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/13_xiaomi-be5000-uboot-env
+@@ -0,0 +1,32 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++# Holding Reset at power-on starts the U-Boot web failsafe: the bootloader
++# reads this check from its environment at 0x7C000, the last 16 KiB of the
++# u-boot-env block. Routers installed earlier have an empty block, so write
++# the environment once. A block that holds any data is left alone.
++
++. /lib/functions.sh
++
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++
++env=/usr/share/xiaomi-be5000/u-boot-env.bin
++idx=$(find_mtd_index u-boot-env)
++[ -n "$idx" ] && [ "$(wc -c < "$env")" -eq 16384 ] || exit 0
++[ "$(cat /sys/class/mtd/mtd$idx/size)" -eq 131072 ] || exit 0
++
++cur=/tmp/u-boot-env.cur
++new=/tmp/u-boot-env.new
++dd if=/dev/mtd$idx of=$cur bs=4096 2>/dev/null
++if [ -s $cur ] && [ "$(tr -d '\000\377' < $cur | wc -c)" -eq 0 ]; then
++	{ dd if=/dev/zero bs=4096 count=28 2>/dev/null; cat "$env"; } > $new
++	mtd -q write $new u-boot-env >/dev/null 2>&1
++	dd if=/dev/mtd$idx of=$cur bs=4096 2>/dev/null
++	if cmp -s $cur $new; then
++		logger -t u-boot-env "Reset button failsafe check written"
++	else
++		logger -t u-boot-env "writing the environment failed, U-Boot keeps its defaults"
++	fi
++fi
++rm -f $cur $new
++
++exit 0
+diff --git a/target/linux/airoha/an7563/base-files/usr/share/xiaomi-be5000/u-boot-env.bin b/target/linux/airoha/an7563/base-files/usr/share/xiaomi-be5000/u-boot-env.bin
+new file mode 100644
+index 0000000000000000000000000000000000000000..2244b76a388de9d0e4bbc7be693e9b498fccae1f
+GIT binary patch
+literal 16384
+zcmeIwPixyS7zS{El$R262w5z9P3tv?-3Gg^l+sg>t=EaD9R*qW)3y2TliZYLBcssE
+zE{_fdzta0i`q|fCuOAw#w9?v1u`jYh#F3bFU&+4YlkBRPWRooE*lpRFwLB?`q_oy6
+zx9DVLSDkHGdjE7Q##uJag;*8D$~8}6PHvR*MLredwl(&1J{J3|F6+1%xsV}K&D*r~
+zx@>IqI1RPFyi>*}weg+#$>Ds{xLzcixa&MVWauErN>goIyHk#7@cee61Btx|@5lZF
+z4Tlt)+S4`t4XRepYh{{F)hxMMTDlmGM)d7iqI)js?)wcby<gv?>EQX*=a5oZb}{Sg
+zI&s{w|2yYLEK<4g-mYlLjSkD*X4N0$blap_a`iaxGo<m{`AJEmqf#y|=~LsweR2_R
+z5d;3*ZANE%794sm`<}D&edg5%GK+UI)dw=GcQW}OnQxy^MwS!CSLokA3%$IYr%x~-
+z009U<00Izz00bZa0SG_<0uX=z1Rwwb2tWV=5P$##AOHafKmY;|fB*y_009U<00Izz
+j00bZa0SG_<0uX=z1Rwwb2tWV=5P$##AOHaf{C9z0+pzm+
+
+literal 0
+HcmV?d00001
+
+diff --git a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+index 475d30c6f9..3e85ab0b21 100644
+--- a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
++++ b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+@@ -159,13 +159,14 @@
+ 
+ 		partition@0 {
+ 			label = "u-boot";
+-			reg = <0x0 0x7c000>;
++			reg = <0x0 0x60000>;
+ 			read-only;
+ 		};
+ 
+-		partition@7c000 {
++		/* U-Boot reads its environment from the last 16 KiB (0x7c000) */
++		partition@60000 {
+ 			label = "u-boot-env";
+-			reg = <0x7c000 0x4000>;
++			reg = <0x60000 0x20000>;
+ 		};
+ 
+ 		partition@80000 {
+-- 
+2.47.3
+

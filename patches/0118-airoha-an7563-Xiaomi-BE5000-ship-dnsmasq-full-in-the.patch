@@ -1,0 +1,33 @@
+From ece53653a48b4a678dd37fa1b174c19e1b625c1c Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Mon, 9 Nov 2026 09:39:59 +0000
+Subject: [PATCH 118/162] airoha: an7563: Xiaomi BE5000: ship dnsmasq-full in
+ the VPN image
+
+pbr domain policies need dnsmasq with nftset support. The full image
+already ships pbr, so replace dnsmasq with dnsmasq-full there. A
+sysupgrade then keeps resolver_set=dnsmasq.nftset working instead of
+dropping back to a dnsmasq built without nftset.
+
+The plain image keeps the small dnsmasq.
+---
+ target/linux/airoha/image/an7563.mk | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index ef7fb6a0e2..0801e5dc96 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -42,7 +42,8 @@ TARGET_DEVICES += xiaomi_be5000
+ define Device/xiaomi_be5000-full
+   $(Device/xiaomi_be5000)
+   DEVICE_VARIANT := (VPN)
+-  DEVICE_PACKAGES += kmod-amneziawg amneziawg-tools luci-proto-amneziawg \
++  DEVICE_PACKAGES += -dnsmasq dnsmasq-full \
++	kmod-amneziawg amneziawg-tools luci-proto-amneziawg \
+ 	luci-i18n-amneziawg-ru zapret luci-app-zapret \
+ 	https-dns-proxy luci-app-https-dns-proxy pbr luci-app-pbr amnezia-xray-core \
+ 	luci-app-xray kmod-nft-tproxy luci-app-amneziawg-menu luci-theme-argon \
+-- 
+2.47.3
+

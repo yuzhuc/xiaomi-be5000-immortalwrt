@@ -1,0 +1,131 @@
+From a0f6b3f7b873698d0c2cb744d40f882639592c7e Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 29 Nov 2026 05:00:01 +0000
+Subject: [PATCH 152/162] Revert "an7552-npu-firmware: take up to 8 TXFREE
+ events per core 0 pass"
+
+This reverts commit 5e27a9fa989872ce760b55d862c6b8f1ca9ecbc8.
+---
+ package/firmware/an7552-npu-firmware/Makefile |  2 +-
+ .../firmware/an7552-npu-firmware/src/main.c   |  2 +-
+ .../an7552-npu-firmware/src/txfree.c.inc      | 32 +++++--------------
+ 3 files changed, 10 insertions(+), 26 deletions(-)
+
+diff --git a/package/firmware/an7552-npu-firmware/Makefile b/package/firmware/an7552-npu-firmware/Makefile
+index a7495e1d70..9f4b730cc7 100644
+--- a/package/firmware/an7552-npu-firmware/Makefile
++++ b/package/firmware/an7552-npu-firmware/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=an7552-npu-firmware
+ PKG_VERSION:=1
+-PKG_RELEASE:=9
++PKG_RELEASE:=8
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=COPYING
+ PKG_BUILD_DEPENDS:=riscv32-elf-gcc/host
+diff --git a/package/firmware/an7552-npu-firmware/src/main.c b/package/firmware/an7552-npu-firmware/src/main.c
+index 65c723f5c4..f0cba236f8 100644
+--- a/package/firmware/an7552-npu-firmware/src/main.c
++++ b/package/firmware/an7552-npu-firmware/src/main.c
+@@ -92,7 +92,7 @@ __attribute__((noinline, noreturn)) static void core0_loop(volatile uint32_t *st
+ 		PROF_TICK(prof, 0);
+ 		park_check(0);
+ 		state[1] = ++heartbeat;
+-		PROF(prof, 1, native_txfree_service(0); native_txfree_service(1));
++		PROF(prof, 1, native_txfree(0); native_txfree(1));
+ 		/* Replay service, then at most UP_FRONT_BUDGET upload frames,
+ 		 * then download. The front half never reads the station
+ 		 * table, so it also runs during a station quiesce and an RRO
+diff --git a/package/firmware/an7552-npu-firmware/src/txfree.c.inc b/package/firmware/an7552-npu-firmware/src/txfree.c.inc
+index aa0f925ce7..549e16671f 100644
+--- a/package/firmware/an7552-npu-firmware/src/txfree.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/txfree.c.inc
+@@ -60,8 +60,7 @@ static int txfree_walk(volatile uint8_t *packet, uint32_t length,
+ 	return 0;
+ }
+ 
+-/* Returns 1 if an event was handed to Linux, 0 if there was nothing to do. */
+-static uint32_t native_txfree(uint32_t band)
++static void native_txfree(uint32_t band)
+ {
+ 	volatile uint32_t *q =
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_TXFREE_CONTROL +
+@@ -74,15 +73,15 @@ static uint32_t native_txfree(uint32_t band)
+ 
+ 	if (!q[4]) {
+ 		q[5] = 0;
+-		return 0;
++		return;
+ 	}
+ 	q[5] = 1;
+ 	if (q[6])
+-		return 0;
++		return;
+ 	index = q[12];
+ 	producer = q[2];
+ 	if (producer == q[15])
+-		return 0;
++		return;
+ 	descriptor =
+ 		(void *)(uintptr_t)(((hardware & 0x3fffffff) | 0x40000000) +
+ 				    index * 16);
+@@ -91,7 +90,7 @@ static uint32_t native_txfree(uint32_t band)
+ 	 */
+ 	info = descriptor[1];
+ 	if (!(info & (1U << 31)) || index == read32(q[3] + 12))
+-		return 0;
++		return;
+ 	barrier();
+ 	length = (info >> 16) & 16383;
+ 	address = descriptor[0];
+@@ -101,7 +100,7 @@ static uint32_t native_txfree(uint32_t band)
+ 	    address != AN7552_TXFREE_BUFFER_HOST + band * 0x100000 +
+ 			       index * 2048) {
+ 		q[6] = 6;
+-		return 0;
++		return;
+ 	}
+ 	host = (void *)(uintptr_t)(((q[0] & 0x3fffffff) | 0x40000000) +
+ 				   producer * 16);
+@@ -109,7 +108,7 @@ static uint32_t native_txfree(uint32_t band)
+ 	if ((host[1] & (1U << 31)) || capacity < length ||
+ 	    host[0] < 0x80000000 || host[0] > 0xa0000000 - length) {
+ 		q[6] = 7;
+-		return 0;
++		return;
+ 	}
+ 	packet = (void *)(uintptr_t)((address & 0x3fffffff) | 0x40000000);
+ 	/* One uncached pass into the (cached) stack; walk and copy from there. */
+@@ -123,7 +122,7 @@ static uint32_t native_txfree(uint32_t band)
+ 	}
+ 	if (result) {
+ 		q[6] = result;
+-		return 0;
++		return;
+ 	}
+ 	/* Preserve host completions and station statistics for the normal driver. */
+ 	destination = (void *)(uintptr_t)((host[0] & 0x3fffffff) | 0x40000000);
+@@ -148,19 +147,4 @@ static uint32_t native_txfree(uint32_t band)
+ 	barrier();
+ 	*(volatile uint32_t *)(uintptr_t)(q[3] + 8) = index;
+ 	q[12] = (index + 1) % AN7552_TXFREE_COUNT;
+-	return 1;
+-}
+-
+-/* Events one core 0 pass takes per band. A pass that also receives a full
+- * batch of upload frames is slow, and with one event per pass the radio
+- * ring stayed full (450 of 511 events waiting at the median under a
+- * saturated upload).
+- */
+-#define TXFREE_BUDGET 8U
+-
+-__attribute__((unused)) static void native_txfree_service(uint32_t band)
+-{
+-	for (uint32_t n = 0; n < TXFREE_BUDGET; n++)
+-		if (!native_txfree(band))
+-			break;
+ }
+-- 
+2.47.3
+

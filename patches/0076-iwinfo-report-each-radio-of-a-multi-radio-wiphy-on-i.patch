@@ -1,0 +1,439 @@
+From 72da8f93216bb533ceda5fde3df02655947d45f2 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Tue, 20 Oct 2026 08:59:14 +0000
+Subject: [PATCH 076/162] iwinfo: report each radio of a multi-radio wiphy on
+ its own
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The MT7992 of the Xiaomi BE5000 is one wiphy with a 2.4 GHz and a 5 GHz
+radio. iwinfo reported every band and the frequency of the first
+interface for both radio sections, so LuCI offered 5 GHz on the 2.4 GHz
+radio and showed 2412 MHz for the 5 GHz one; saving the radio dialog
+could then put the 2.4 GHz radio on 5 GHz, and hostapd failed with
+"ACS: Failed to request initial scan" (pabragin/xiaomi-be5000-openwrt#2).
+
+Take the patches of the GL-MT3600BE series by Paul-Louis Charrière
+(resolve the interfaces and limit the modes per radio) and the freqlist
+fix by Ruslan Isaev.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ package/network/utils/iwinfo/Makefile         |   2 +-
+ ...80211-resolve-multi-radio-interfaces.patch | 257 ++++++++++++++++++
+ ...0211-limit-modes-to-multi-radio-band.patch |  84 ++++++
+ ...nl80211-clear-nl80211-freqlist-entry.patch |  33 +++
+ 4 files changed, 375 insertions(+), 1 deletion(-)
+ create mode 100644 package/network/utils/iwinfo/patches/110-nl80211-resolve-multi-radio-interfaces.patch
+ create mode 100644 package/network/utils/iwinfo/patches/120-nl80211-limit-modes-to-multi-radio-band.patch
+ create mode 100644 package/network/utils/iwinfo/patches/130-nl80211-clear-nl80211-freqlist-entry.patch
+
+diff --git a/package/network/utils/iwinfo/Makefile b/package/network/utils/iwinfo/Makefile
+index a809d4cca3..c3750fa8de 100644
+--- a/package/network/utils/iwinfo/Makefile
++++ b/package/network/utils/iwinfo/Makefile
+@@ -7,7 +7,7 @@
+ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=libiwinfo
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ 
+ PKG_SOURCE_PROTO:=git
+ PKG_SOURCE_URL=$(PROJECT_GIT)/project/iwinfo.git
+diff --git a/package/network/utils/iwinfo/patches/110-nl80211-resolve-multi-radio-interfaces.patch b/package/network/utils/iwinfo/patches/110-nl80211-resolve-multi-radio-interfaces.patch
+new file mode 100644
+index 0000000000..ec62a34970
+--- /dev/null
++++ b/package/network/utils/iwinfo/patches/110-nl80211-resolve-multi-radio-interfaces.patch
+@@ -0,0 +1,257 @@
++From: Paul-Louis Charrière <plcharriere@gmail.com>
++Date: Tue, 22 Sep 2026 11:28:51 +0900
++Subject: [PATCH] nl80211: resolve interfaces on multi-radio wiphys
++
++Multi-radio wiphys expose multiple hardware radios through one phy. All UCI
++wifi-device sections therefore resolve to the same phy, causing iwinfo to
++reuse an interface from the wrong radio and to report every wiphy band for
++each section.
++
++Read the UCI radio index and select existing interfaces by their
++NL80211_ATTR_VIF_RADIO_MASK. Apply the same mask to temporary scan
++interfaces.
++For multi-radio UCI sections, limit the frequency list to the configured
++band. This lets callers such as LuCI address each logical radio separately.
++
++Assisted-by: Codex:gpt-5.6-sol
++Signed-off-by: Paul-Louis Charrière <plcharriere@gmail.com>
++---
++ iwinfo_nl80211.c | 120 +++++++++++++++++++++++++++++++++++++++++++++++++++----
++ 1 file changed, 112 insertions(+), 8 deletions(-)
++
++--- a/iwinfo_nl80211.c
+++++ b/iwinfo_nl80211.c
++@@ -40,6 +40,7 @@ static struct nl80211_state *nls = NULL;
++ struct nl80211_if_data {
++ 	int mode;
++ 	int radio_idx;
+++	uint32_t radio_mask;
++ };
++ 
++ static void nl80211_close(void)
++@@ -434,6 +435,64 @@ out:
++ 	return idx;
++ }
++ 
+++static bool nl80211_is_ifname(const char *name);
+++
+++static int nl80211_radio_idx_from_uci(const char *name)
+++{
+++	struct uci_section *s;
+++	const char *opt;
+++	char *end;
+++	long radio;
+++	int idx = -1;
+++
+++	if (nl80211_is_ifname(name) || nl80211_phy_idx_from_phy(name) >= 0)
+++		return -1;
+++
+++	s = iwinfo_uci_get_radio(name, "mac80211");
+++	if (!s)
+++		goto out;
+++
+++	opt = uci_lookup_option_string(uci_ctx, s, "radio");
+++	if (!opt || !*opt)
+++		goto out;
+++
+++	radio = strtol(opt, &end, 10);
+++	if (!*end && radio >= 0 && radio < 32)
+++		idx = radio;
+++
+++out:
+++	iwinfo_uci_free();
+++	return idx;
+++}
+++
+++static int nl80211_band_from_uci(const char *name)
+++{
+++	struct uci_section *s;
+++	const char *opt;
+++	int band = 0;
+++
+++	s = iwinfo_uci_get_radio(name, "mac80211");
+++	if (!s)
+++		goto out;
+++
+++	opt = uci_lookup_option_string(uci_ctx, s, "band");
+++	if (!opt)
+++		goto out;
+++
+++	if (!strcmp(opt, "2g"))
+++		band = IWINFO_BAND_24;
+++	else if (!strcmp(opt, "5g"))
+++		band = IWINFO_BAND_5;
+++	else if (!strcmp(opt, "6g"))
+++		band = IWINFO_BAND_6;
+++	else if (!strcmp(opt, "60g"))
+++		band = IWINFO_BAND_60;
+++
+++out:
+++	iwinfo_uci_free();
+++	return band;
+++}
+++
++ static bool nl80211_is_ifname(const char *name)
++ {
++ 	struct stat st;
++@@ -811,9 +870,14 @@ nla_put_failure:
++ 	return NULL;
++ }
++ 
+++static int nl80211_get_if_data(const char *ifname,
+++	struct nl80211_if_data *data);
+++
++ static char * nl80211_phy2ifname(const char *ifname)
++ {
++-	int ifidx = -1, cifidx, lmode = 1, clmode, phyidx;
+++	int ifidx = -1, cifidx, lmode = 1, clmode, phyidx, radio_idx;
+++	uint32_t radio_mask = 0;
+++	struct nl80211_if_data data;
++ 	char buffer[512];
++ 	static char nif[IFNAMSIZ] = { 0 };
++ 	DIR *d;
++@@ -829,6 +893,10 @@ static char * nl80211_phy2ifname(const c
++ 	if (phyidx < 0)
++ 		return NULL;
++ 
+++	radio_idx = nl80211_radio_idx_from_uci(ifname);
+++	if (radio_idx >= 0)
+++		radio_mask = BIT(radio_idx);
+++
++ 	memset(nif, 0, sizeof(nif));
++ 
++ 	if ((d = opendir("/sys/class/net")) != NULL)
++@@ -847,6 +915,11 @@ static char * nl80211_phy2ifname(const c
++ 			if (cifidx < 0)
++ 				continue;
++ 
+++			if (radio_mask &&
+++			    (nl80211_get_if_data(e->d_name, &data) ||
+++			     !(data.radio_mask & radio_mask)))
+++				continue;
+++
++ 			snprintf(buffer, sizeof(buffer),
++ 			         "/sys/class/net/%s/link_mode", e->d_name);
++ 			clmode = nl80211_readint(buffer);
++@@ -889,6 +962,8 @@ static int nl80211_get_mode_cb(struct nl
++ 	if (tb[NL80211_ATTR_VIF_RADIO_MASK]) {
++ 		uint32_t mask = nla_get_u32(tb[NL80211_ATTR_VIF_RADIO_MASK]);
++ 
+++		data->radio_mask = mask;
+++
++ 		for (int i = 0; mask && i < 32; i++, mask >>= 1)
++ 			if (mask & 1)
++ 				data->radio_idx = i;
++@@ -902,10 +977,11 @@ static int nl80211_get_if_data(const cha
++ {
++ 	char *res;
++ 
++-	res = nl80211_phy2ifname(ifname);
+++	res = nl80211_is_ifname(ifname) ? NULL : nl80211_phy2ifname(ifname);
++ 
++ 	data->mode = IWINFO_OPMODE_UNKNOWN;
++ 	data->radio_idx = -1;
+++	data->radio_mask = 0;
++ 	nl80211_request(res ? res : ifname, NL80211_CMD_GET_INTERFACE, 0,
++ 	                nl80211_get_mode_cb, data);
++ 
++@@ -1176,8 +1252,17 @@ static char * nl80211_ifadd(const char *
++ 	char path[PATH_MAX];
++ 	static char nif[IFNAMSIZ] = { 0 };
++ 	struct nl80211_msg_conveyor *req;
+++	struct nl80211_if_data data;
+++	uint32_t radio_mask = 0;
+++	int radio_idx;
++ 	FILE *sysfs;
++ 
+++	radio_idx = nl80211_radio_idx_from_uci(ifname);
+++	if (radio_idx >= 0)
+++		radio_mask = BIT(radio_idx);
+++	else if (!nl80211_get_if_data(ifname, &data))
+++		radio_mask = data.radio_mask;
+++
++ 	req = nl80211_msg(ifname, NL80211_CMD_NEW_INTERFACE, 0);
++ 	if (req)
++ 	{
++@@ -1185,8 +1270,11 @@ static char * nl80211_ifadd(const char *
++ 
++ 		NLA_PUT_STRING(req->msg, NL80211_ATTR_IFNAME, nif);
++ 		NLA_PUT_U32(req->msg, NL80211_ATTR_IFTYPE, NL80211_IFTYPE_STATION);
+++		if (radio_mask)
+++			NLA_PUT_U32(req->msg, NL80211_ATTR_VIF_RADIO_MASK, radio_mask);
++ 
++-		nl80211_send(req, NULL, NULL);
+++		if (nl80211_send(req, NULL, NULL))
+++			return NULL;
++ 
++ 		snprintf(path, sizeof(path) - 1,
++ 		         "/proc/sys/net/ipv6/conf/%s/disable_ipv6", nif);
++@@ -3217,11 +3305,17 @@ static int nl80211_get_scanlist(const ch
++ 	return -1;
++ }
++ 
+++struct nl80211_freqlist {
+++	struct nl80211_array_buf arr;
+++	int band;
+++};
+++
++ static int nl80211_get_freqlist_cb(struct nl_msg *msg, void *arg)
++ {
++ 	int bands_remain, freqs_remain;
++ 
++-	struct nl80211_array_buf *arr = arg;
+++	struct nl80211_freqlist *list = arg;
+++	struct nl80211_array_buf *arr = &list->arr;
++ 	struct iwinfo_freqlist_entry *e;
++ 
++ 	struct nlattr **attr = nl80211_parse(msg);
++@@ -3235,6 +3329,11 @@ static int nl80211_get_freqlist_cb(struc
++ 	if (attr[NL80211_ATTR_WIPHY_BANDS]) {
++ 		nla_for_each_nested(band, attr[NL80211_ATTR_WIPHY_BANDS], bands_remain)
++ 		{
+++			int entry_band = nl80211_get_band(band->nla_type);
+++
+++			if (list->band && entry_band != list->band)
+++				continue;
+++
++ 			nla_parse(bands, NL80211_BAND_ATTR_MAX,
++ 				  nla_data(band), nla_len(band), NULL);
++ 
++@@ -3248,7 +3347,7 @@ static int nl80211_get_freqlist_cb(struc
++ 					    freqs[NL80211_FREQUENCY_ATTR_DISABLED])
++ 						continue;
++ 
++-					e->band = nl80211_get_band(band->nla_type);
+++					e->band = entry_band;
++ 					e->mhz = nla_get_u32(freqs[NL80211_FREQUENCY_ATTR_FREQ]);
++ 					e->channel = nl80211_freq2channel(e->mhz);
++ 
++@@ -3288,20 +3387,25 @@ static int nl80211_get_freqlist_cb(struc
++ static int nl80211_get_freqlist(const char *ifname, char *buf, int *len)
++ {
++ 	struct nl80211_msg_conveyor *cv;
++-	struct nl80211_array_buf arr = { .buf = buf, .count = 0 };
+++	struct nl80211_freqlist list = {
+++		.arr = { .buf = buf, .count = 0 },
+++	};
++ 	uint32_t features = nl80211_get_protocol_features(ifname);
++ 	int flags;
++ 
+++	if (nl80211_radio_idx_from_uci(ifname) >= 0)
+++		list.band = nl80211_band_from_uci(ifname);
+++
++ 	flags = features & NL80211_PROTOCOL_FEATURE_SPLIT_WIPHY_DUMP ? NLM_F_DUMP : 0;
++ 	cv = nl80211_msg(ifname, NL80211_CMD_GET_WIPHY, flags);
++ 	if (!cv)
++ 		goto out;
++ 
++ 	NLA_PUT_FLAG(cv->msg, NL80211_ATTR_SPLIT_WIPHY_DUMP);
++-	if (nl80211_send(cv, nl80211_get_freqlist_cb, &arr))
+++	if (nl80211_send(cv, nl80211_get_freqlist_cb, &list))
++ 		goto out;
++ 
++-	*len = arr.count * sizeof(struct iwinfo_freqlist_entry);
+++	*len = list.arr.count * sizeof(struct iwinfo_freqlist_entry);
++ 	return 0;
++ 
++ nla_put_failure:
+diff --git a/package/network/utils/iwinfo/patches/120-nl80211-limit-modes-to-multi-radio-band.patch b/package/network/utils/iwinfo/patches/120-nl80211-limit-modes-to-multi-radio-band.patch
+new file mode 100644
+index 0000000000..a42fbfc6bc
+--- /dev/null
++++ b/package/network/utils/iwinfo/patches/120-nl80211-limit-modes-to-multi-radio-band.patch
+@@ -0,0 +1,84 @@
++From: Paul-Louis Charrière <plcharriere@gmail.com>
++Date: Wed, 23 Sep 2026 08:44:00 +0900
++Subject: [PATCH] nl80211: limit multi-radio modes to the selected band
++
++MT7990 exposes its 2.4 and 5 GHz radios through one wiphy. The existing
++multi-radio fix restricts the frequency list for each UCI wifi-device, but
++the hardware and HT mode lists still combine capabilities from both bands.
++This makes LuCI offer 80 and 160 MHz on the 2.4 GHz radio.
++
++Use the configured band when collecting mode capabilities for a multi-radio
++UCI section. When queried through an active interface, as rpcd-mod-luci
++does, use the interface's operating band if it carries a multi-radio mask.
++Leave direct phy queries and ordinary single-radio interfaces unchanged.
++
++Assisted-by: Codex:gpt-6-astra
++Signed-off-by: Paul-Louis Charrière <plcharriere@gmail.com>
++---
++ iwinfo_nl80211.c | 27 ++++++++++++++++++++++++++-
++ 1 file changed, 26 insertions(+), 1 deletion(-)
++
++--- a/iwinfo_nl80211.c
+++++ b/iwinfo_nl80211.c
++@@ -3463,6 +3463,7 @@ struct nl80211_modes
++ 	uint32_t ht;
++ 
++ 	uint8_t bands;
+++	uint8_t band_filter;
++ 
++ 	uint16_t nl_ht;
++ 	uint32_t nl_vht;
++@@ -3470,6 +3471,22 @@ struct nl80211_modes
++ 	uint16_t eht_phy_cap[9];
++ };
++ 
+++static int nl80211_get_mode_band(const char *ifname)
+++{
+++	struct nl80211_if_data data;
+++	int freq;
+++
+++	if (nl80211_radio_idx_from_uci(ifname) >= 0)
+++		return nl80211_band_from_uci(ifname);
+++
+++	if (!nl80211_is_ifname(ifname) ||
+++	    nl80211_get_if_data(ifname, &data) || !data.radio_mask ||
+++	    nl80211_get_frequency(ifname, &freq))
+++		return 0;
+++
+++	return nl80211_freq2band(freq);
+++}
+++
++ static void nl80211_eval_modelist(struct nl80211_modes *m)
++ {
++ 	/* Treat any nonzero capability as 11n */
++@@ -3561,7 +3578,11 @@ static int nl80211_get_modelist_cb(struc
++ 	{
++ 		nla_for_each_nested(band, attr[NL80211_ATTR_WIPHY_BANDS], bands_remain)
++ 		{
++-			m->bands |= nl80211_get_band(band->nla_type);
+++			int current_band = nl80211_get_band(band->nla_type);
+++
+++			if (m->band_filter && current_band != m->band_filter)
+++				continue;
+++			m->bands |= current_band;
++ 
++ 			nla_parse(bands, NL80211_BAND_ATTR_MAX,
++ 			          nla_data(band), nla_len(band), NULL);
++@@ -3620,6 +3641,8 @@ static int nl80211_get_hwmodelist(const
++ 	uint32_t features = nl80211_get_protocol_features(ifname);
++ 	int flags;
++ 
+++	m.band_filter = nl80211_get_mode_band(ifname);
+++
++ 	flags = features & NL80211_PROTOCOL_FEATURE_SPLIT_WIPHY_DUMP ? NLM_F_DUMP : 0;
++ 	cv = nl80211_msg(ifname, NL80211_CMD_GET_WIPHY, flags);
++ 	if (!cv)
++@@ -3755,6 +3778,8 @@ static int nl80211_get_htmodelist(const
++ 	uint32_t features = nl80211_get_protocol_features(ifname);
++ 	int flags;
++ 
+++	m.band_filter = nl80211_get_mode_band(ifname);
+++
++ 	flags = features & NL80211_PROTOCOL_FEATURE_SPLIT_WIPHY_DUMP ? NLM_F_DUMP : 0;
++ 	cv = nl80211_msg(ifname, NL80211_CMD_GET_WIPHY, flags);
++ 	if (!cv)
+diff --git a/package/network/utils/iwinfo/patches/130-nl80211-clear-nl80211-freqlist-entry.patch b/package/network/utils/iwinfo/patches/130-nl80211-clear-nl80211-freqlist-entry.patch
+new file mode 100644
+index 0000000000..37ee0c7fd2
+--- /dev/null
++++ b/package/network/utils/iwinfo/patches/130-nl80211-clear-nl80211-freqlist-entry.patch
+@@ -0,0 +1,33 @@
++From: Ruslan Isaev <legale.legale@gmail.com>
++Date: Sat, 27 Jun 2026 21:13:14 +0300
++Subject: [PATCH] nl80211: clear nl80211 freqlist entry
++
++Zero the freqlist entry before filling it in nl80211_get_freqlist_cb().
++
++Without this, long-lived processes such as rpcd can reuse dirty stack
++contents and keep random bits in the exported data. This shows up in
++ubus iwinfo freqlist replies as bogus flags such as no_10mhz and
++no_20mhz, even though they are not actually set.
++
++Clear the whole entry first so only flags reported by nl80211 are
++returned.
++
++Signed-off-by: Ruslan Isaev <legale.legale@gmail.com>
++Link: https://github.com/openwrt/iwinfo/pull/42
++Assisted-by: Claude:claude-opus-5-5
++Signed-off-by: Paul-Louis Charrière <plcharriere@gmail.com>
++---
++ iwinfo_nl80211.c | 2 ++
++ 1 file changed, 2 insertions(+)
++
++--- a/iwinfo_nl80211.c
+++++ b/iwinfo_nl80211.c
++@@ -3347,6 +3347,8 @@ static int nl80211_get_freqlist_cb(struc
++ 					    freqs[NL80211_FREQUENCY_ATTR_DISABLED])
++ 						continue;
++ 
+++					memset(e, 0, sizeof(*e));
+++
++ 					e->band = entry_band;
++ 					e->mhz = nla_get_u32(freqs[NL80211_FREQUENCY_ATTR_FREQ]);
++ 					e->channel = nl80211_freq2channel(e->mhz);
+-- 
+2.47.3
+

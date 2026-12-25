@@ -1,0 +1,62 @@
+From 2406d12c58c41287ca653338c001d720c8031a2f Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 00:15:50 +0000
+Subject: [PATCH 061/162] airoha: an7563: bound the Xiaomi BE5000 image to the
+ firmware partition
+
+The FIT lives in the 24 MiB firmware partition since the overlay moved
+to UBI, but nothing checked the image size, and the U-Boot device tree
+still described firmware as 64 MiB, so an mtd erase of it from the
+U-Boot console would wipe the start of ubi-data. Set IMAGE_SIZE with
+check-size, and give the U-Boot device tree the kernel layout.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../610-airoha-an7563-add-Xiaomi-BE5000-board.patch      | 9 +++++++--
+ target/linux/airoha/image/an7563.mk                      | 3 +++
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+index ff67677e7c..2f2648888d 100644
+--- a/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
++++ b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+@@ -14,7 +14,7 @@ new file mode 100644
+ index 0000000..1111111
+ --- /dev/null
+ +++ b/arch/arm/dts/an7563-xiaomi-be5000.dts
+-@@ -0,0 +1,78 @@
++@@ -0,0 +1,83 @@
+ +// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+ +/dts-v1/;
+ +
+@@ -89,7 +89,12 @@ index 0000000..1111111
+ +		partition@3 {
+ +			compatible = "denx,fit";
+ +			label = "firmware";
+-+			reg = <0xc0000 0x4000000>;
+++			reg = <0xc0000 0x1800000>;
+++		};
+++
+++		partition@4 {
+++			label = "ubi-data";
+++			reg = <0x18c0000 0x5d20000>;
+ +		};
+ +	};
+ +};
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index 24911857b1..1fc399f61d 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -24,6 +24,9 @@ define Device/xiaomi_be5000
+   DEVICE_PACKAGES := an7552-npu-firmware kmod-phy-airoha-en8811h \
+ 	kmod-mt7996e kmod-mt7992-23-firmware wpad-mbedtls iw nand-utils
+   KERNEL_LOADADDR := 0x80088000
++  IMAGE_SIZE := 24576k
++  IMAGE/sysupgrade.bin := append-kernel | pad-to 128k | append-rootfs | \
++	pad-rootfs | append-metadata | check-size
+   ARTIFACT/u-boot.bin := an7563-uboot xiaomi_be5000
+   ARTIFACTS := u-boot.bin
+ endef
+-- 
+2.47.3
+

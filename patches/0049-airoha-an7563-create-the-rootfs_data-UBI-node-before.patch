@@ -1,0 +1,37 @@
+From a808d7c037e00aba7b80dfb3ceaa96283d2ac328 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Fri, 16 Oct 2026 12:33:41 +0000
+Subject: [PATCH 049/162] airoha: an7563: create the rootfs_data UBI node
+ before mount_root
+
+On the first boot mount_root ran before hotplug created /dev/ubi0_0 for
+the new volume, and UBIFS failed with EINVAL, leaving the overlay
+unmounted until the next boot.
+---
+ .../an7563/base-files/lib/preinit/75_ubi_rootfs_data   | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data b/target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data
+index d4f7ac7e28..edca59fb54 100644
+--- a/target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data
++++ b/target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data
+@@ -34,7 +34,15 @@ ubi_rootfs_data() {
+ 	done
+ 
+ 	echo "- creating rootfs_data UBI volume -"
+-	ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null
++	ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null || return 0
++
++	# mount_root opens the volume by its /dev node, which hotplug creates
++	# asynchronously; without it UBIFS fails with EINVAL on the first boot.
++	for ubidir in /sys/class/ubi/${ubidev}_*; do
++		[ "$(cat "$ubidir/name" 2>/dev/null)" = rootfs_data ] || continue
++		[ -c "/dev/${ubidir##*/}" ] || \
++			mknod "/dev/${ubidir##*/}" c $(tr ":" " " < "$ubidir/dev") 2>/dev/null
++	done
+ }
+ 
+ boot_hook_add preinit_main ubi_rootfs_data
+-- 
+2.47.3
+

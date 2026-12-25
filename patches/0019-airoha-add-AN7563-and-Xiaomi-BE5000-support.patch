@@ -1,0 +1,1662 @@
+From d321b8aa9dab4324c704f3739f346c7e33161c96 Mon Sep 17 00:00:00 2001
+From: Ray Liu <ray.xy.liu@gmail.com>
+Date: Fri, 25 Sep 2026 05:46:06 +0200
+Subject: [PATCH 019/162] airoha: add AN7563 and Xiaomi BE5000 support
+
+Add the AN7563/AN7552 subtarget with the shared SoC description,
+evaluation board and Xiaomi BE5000. The dual Cortex-A53 cluster runs in
+AArch32 mode. Enable the platform drivers and all eleven CPU operating
+points.
+
+The Xiaomi BE5000 uses an AN7563/AN7552 SoC, 512 MiB RAM, 128 MiB
+SPI-NAND, MT7992 dual-band Wi-Fi and an EN8811H 2.5-Gbit PHY. The
+embedded switch exposes three gigabit sockets as lan1, lan2 and lan3
+through DSA; the external PHY is exposed as eth1.
+
+Describe the board, select its PHY and radio packages, and bridge all
+four Ethernet ports by default. Drive the Wi-Fi enable GPIO high and
+read radio calibration from the second ART eraseblock through NVMEM. Use
+active-low hardware PWM for the blue and orange status LEDs.
+
+Installation requires the documented replacement U-Boot layout and a
+private calibration backup provisioned for this unit. RAM-boot the
+initramfs image using TFTP, verify connectivity, then install the
+matching sysupgrade image. Stock-layout conversion and complete boot
+images are not provided. The raw U-Boot artifact must not be flashed by
+itself.
+
+Signed-off-by: Ray Liu <ray.xy.liu@gmail.com>
+Signed-off-by: Iscle <albertiscle9@gmail.com>
+---
+ package/boot/uboot-airoha/Makefile            |   8 +
+ ...iroha-an7563-add-Xiaomi-BE5000-board.patch | 180 ++++++
+ target/linux/airoha/Makefile                  |   2 +-
+ .../an7563/base-files/etc/board.d/02_network  |  31 +
+ .../an7563/base-files/lib/upgrade/platform.sh |  20 +
+ target/linux/airoha/an7563/config-6.18        | 361 +++++++++++
+ target/linux/airoha/an7563/target.mk          |  11 +
+ target/linux/airoha/dts/an7563-evb.dts        |  78 +++
+ .../linux/airoha/dts/an7563-xiaomi-be5000.dts | 206 ++++++
+ target/linux/airoha/dts/an7563.dtsi           | 589 ++++++++++++++++++
+ target/linux/airoha/image/Makefile            |   1 +
+ target/linux/airoha/image/an7563.mk           |  30 +
+ 12 files changed, 1516 insertions(+), 1 deletion(-)
+ create mode 100644 package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/board.d/02_network
+ create mode 100644 target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
+ create mode 100644 target/linux/airoha/an7563/config-6.18
+ create mode 100644 target/linux/airoha/an7563/target.mk
+ create mode 100644 target/linux/airoha/dts/an7563-evb.dts
+ create mode 100644 target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+ create mode 100644 target/linux/airoha/dts/an7563.dtsi
+ create mode 100644 target/linux/airoha/image/an7563.mk
+
+diff --git a/package/boot/uboot-airoha/Makefile b/package/boot/uboot-airoha/Makefile
+index 9ba558c98d..eef96547fb 100644
+--- a/package/boot/uboot-airoha/Makefile
++++ b/package/boot/uboot-airoha/Makefile
+@@ -88,8 +88,16 @@ define U-Boot/an7563_rfb
+   BUILD_SUBTARGET:=an7563
+ endef
+ 
++define U-Boot/an7563_xiaomi_be5000
++  NAME:=Xiaomi BE5000
++  UBOOT_CONFIG:=an7563_xiaomi_be5000
++  BUILD_DEVICES:=xiaomi_be5000
++  BUILD_SUBTARGET:=an7563
++endef
++
+ UBOOT_TARGETS := \
+ 	an7563_rfb \
++	an7563_xiaomi_be5000 \
+ 	an7581_gemtek_w1700k \
+ 	an7581_nokia_valyrian \
+ 	an7581_nokia_xg-040g-md \
+diff --git a/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+new file mode 100644
+index 0000000000..9e184f3422
+--- /dev/null
++++ b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+@@ -0,0 +1,180 @@
++From: Ray Liu <ray.xy.liu@gmail.com>
++Subject: [PATCH] arm: airoha: add Xiaomi BE5000 board for AN7563
++
++Add the Xiaomi BE5000 board files for the AN7563 target.  The board
++uses the AN7563 legacy single-FIP boot flow, raw SPI-NAND layout and
++BMT-aware flash handling, with a dedicated device tree and defconfig
++for its board identity.
++
++Signed-off-by: Ray Liu <ray.xy.liu@gmail.com>
++Signed-off-by: Iscle <albertiscle9@gmail.com>
++---
++diff --git a/arch/arm/dts/an7563-xiaomi-be5000.dts b/arch/arm/dts/an7563-xiaomi-be5000.dts
++new file mode 100644
++index 0000000..1111111
++--- /dev/null
+++++ b/arch/arm/dts/an7563-xiaomi-be5000.dts
++@@ -0,0 +1,79 @@
+++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+++/dts-v1/;
+++
+++/* Bootloader installs ATF here (BL31 resident region, ~256 KiB). */
+++/memreserve/ 0x80000000 0x88000;
+++
+++#include "an7563.dtsi"
+++
+++/ {
+++	model = "Xiaomi BE5000";
+++	compatible = "xiaomi,be5000", "airoha,an7563", "airoha,en7581";
+++
+++	aliases {
+++		serial0 = &uart1;
+++	};
+++
+++	chosen {
+++		bootargs = "console=ttyS0,115200 earlycon";
+++		stdout-path = "serial0:115200n8";
+++	};
+++
+++	memory@80000000 {
+++		device_type = "memory";
+++		reg = <0x80000000 0x20000000>;
+++	};
+++};
+++
+++&gpio0 {
+++	status = "okay";
+++};
+++
+++&gpio1 {
+++	status = "okay";
+++};
+++
+++&pcie0 {
+++	status = "okay";
+++};
+++
+++&pcie1 {
+++	status = "okay";
+++};
+++
+++&snfi {
+++	status = "okay";
+++};
+++
+++&spi_nand {
+++	airoha,bmt;
+++
+++	partitions {
+++		compatible = "fixed-partitions";
+++		#address-cells = <1>;
+++		#size-cells = <1>;
+++
+++		partition@0 {
+++			label = "u-boot";
+++			reg = <0x0 0x7c000>;
+++			read-only;
+++		};
+++
+++		partition@1 {
+++			label = "u-boot-env";
+++			reg = <0x7c000 0x4000>;
+++		};
+++
+++		partition@2 {
+++			label = "art";
+++			reg = <0x80000 0x40000>;
+++			read-only;
+++		};
+++
+++		partition@3 {
+++			compatible = "denx,fit";
+++			label = "firmware";
+++			reg = <0xc0000 0x4000000>;
+++		};
+++	};
+++};
++diff --git a/configs/an7563_xiaomi_be5000_defconfig b/configs/an7563_xiaomi_be5000_defconfig
++new file mode 100644
++index 0000000..2222222
++--- /dev/null
+++++ b/configs/an7563_xiaomi_be5000_defconfig
++@@ -0,0 +1,76 @@
+++CONFIG_ARM=y
+++CONFIG_SYS_ARCH_TIMER=y
+++CONFIG_ARCH_AIROHA=y
+++CONFIG_POSITION_INDEPENDENT=y
+++CONFIG_TARGET_AN7563=y
+++CONFIG_TEXT_BASE=0x81E00000
+++CONFIG_SYS_MALLOC_F_LEN=0x4000
+++CONFIG_NR_DRAM_BANKS=1
+++CONFIG_ENV_SIZE=0x4000
+++CONFIG_ENV_OFFSET=0x7c000
+++CONFIG_DM_GPIO=y
+++CONFIG_DEFAULT_DEVICE_TREE="an7563-xiaomi-be5000"
+++CONFIG_SYS_LOAD_ADDR=0x81800000
+++CONFIG_BUILD_TARGET="u-boot.bin"
+++CONFIG_FIT=y
+++CONFIG_FIT_VERBOSE=y
+++CONFIG_LZMA=y
+++CONFIG_SYS_BOOTM_LEN=0x2000000
+++CONFIG_BOOTDELAY=3
+++CONFIG_DEFAULT_FDT_FILE="an7563-xiaomi-be5000"
+++CONFIG_SYS_PBSIZE=1049
+++CONFIG_SYS_CONSOLE_IS_IN_ENV=y
+++# CONFIG_DISPLAY_BOARDINFO is not set
+++CONFIG_HUSH_PARSER=y
+++CONFIG_SYS_PROMPT="U-Boot> "
+++CONFIG_SYS_MAXARGS=8
+++CONFIG_CMD_BOOTZ=y
+++CONFIG_CMD_BOOTMENU=y
+++# CONFIG_CMD_ELF is not set
+++# CONFIG_CMD_XIMG is not set
+++CONFIG_CMD_ARHT_FLASH=y
+++CONFIG_CMD_BIND=y
+++CONFIG_CMD_GPIO=y
+++CONFIG_CMD_MTD=y
+++# CONFIG_CMD_SETEXPR is not set
+++CONFIG_CMD_PING=y
+++CONFIG_CMD_EXT4=y
+++CONFIG_CMD_FAT=y
+++CONFIG_CMD_FS_GENERIC=y
+++CONFIG_CMD_MTDPARTS=y
+++CONFIG_CMD_LOG=y
+++CONFIG_ENV_OVERWRITE=y
+++CONFIG_ENV_IS_IN_MTD=y
+++CONFIG_ENV_RELOC_GD_ENV_ADDR=y
+++CONFIG_ENV_MTD_DEV="spi-nand0"
+++CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG=y
+++CONFIG_NET_RANDOM_ETHADDR=y
+++CONFIG_SYS_RX_ETH_BUFFER=8
+++CONFIG_REGMAP=y
+++CONFIG_SYSCON=y
+++CONFIG_CLK=y
+++CONFIG_DMA=y
+++CONFIG_LED=y
+++CONFIG_LED_GPIO=y
+++# CONFIG_MMC is not set
+++CONFIG_MTD=y
+++CONFIG_DM_MTD=y
+++CONFIG_MTD_SPI_NAND=y
+++CONFIG_MTD_NAND_AIROHA_BMT=y
+++CONFIG_AIROHA_ETH=y
+++CONFIG_DM_MDIO=y
+++CONFIG_MDIO_MT7531_MMIO=y
+++CONFIG_CMD_MII=y
+++CONFIG_CMD_MDIO=y
+++CONFIG_PHY=y
+++CONFIG_PINCTRL=y
+++CONFIG_PINCONF=y
+++CONFIG_RAM=y
+++CONFIG_DM_SERIAL=y
+++CONFIG_SYS_NS16550=y
+++CONFIG_SPI=y
+++CONFIG_DM_SPI=y
+++CONFIG_AIROHA_SNFI_SPI=y
+++CONFIG_ENV_USE_DEFAULT_ENV_TEXT_FILE=y
+++CONFIG_ENV_DEFAULT_ENV_TEXT_FILE="defenvs/an7563_rfb_env"
+++CONFIG_SHA512=y
++-- 
++2.43.0
+diff --git a/target/linux/airoha/Makefile b/target/linux/airoha/Makefile
+index caab51ed40..84d1afaafe 100644
+--- a/target/linux/airoha/Makefile
++++ b/target/linux/airoha/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ ARCH:=arm
+ BOARD:=airoha
+ BOARDNAME:=Airoha ARM
+-SUBTARGETS:=en7523 an7581 an7583
++SUBTARGETS:=en7523 an7563 an7581 an7583
+ FEATURES:=dt dt-overlay squashfs nand ramdisk gpio
+ 
+ KERNEL_PATCHVER:=6.18
+diff --git a/target/linux/airoha/an7563/base-files/etc/board.d/02_network b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+new file mode 100644
+index 0000000000..5584349569
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+@@ -0,0 +1,31 @@
++#
++# Copyright (c) 2015 The Linux Foundation. All rights reserved.
++# Copyright (c) 2011-2015 OpenWrt.org
++#
++
++. /lib/functions/uci-defaults.sh
++. /lib/functions/system.sh
++
++an7563_setup_interfaces()
++{
++	local board="$1"
++
++	case "$board" in
++	airoha,an7563-evb)
++		ucidef_set_interface_lan "eth0"
++		;;
++	xiaomi,be5000)
++		ucidef_set_interface_lan "lan1 lan2 lan3 eth1"
++		;;
++	*)
++		echo "Unsupported hardware. Network interfaces not initialized"
++		;;
++	esac
++}
++
++board_config_update
++board=$(board_name)
++an7563_setup_interfaces $board
++board_config_flush
++
++exit 0
+diff --git a/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh b/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
+new file mode 100644
+index 0000000000..bfb9d7b627
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
+@@ -0,0 +1,20 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++PART_NAME=firmware
++REQUIRE_IMAGE_METADATA=1
++
++platform_check_image() {
++	case "$(board_name)" in
++	xiaomi,be5000|airoha,an7563-evb)
++		[ "$(get_magic_long "$1")" = "d00dfeed" ] && return 0
++		echo "Expected an AN7563 FIT firmware image."
++		return 1
++		;;
++	esac
++	echo "Unsupported board."
++	return 1
++}
++
++platform_do_upgrade() {
++	default_do_upgrade "$1"
++}
+diff --git a/target/linux/airoha/an7563/config-6.18 b/target/linux/airoha/an7563/config-6.18
+new file mode 100644
+index 0000000000..eaed5de3dc
+--- /dev/null
++++ b/target/linux/airoha/an7563/config-6.18
+@@ -0,0 +1,361 @@
++CONFIG_AIROHA_CPU_PM_DOMAIN=y
++CONFIG_AIROHA_WATCHDOG=y
++CONFIG_ALIGNMENT_TRAP=y
++CONFIG_ARCH_32BIT_OFF_T=y
++CONFIG_ARCH_AIROHA=y
++CONFIG_ARCH_HIBERNATION_POSSIBLE=y
++CONFIG_ARCH_KEEP_MEMBLOCK=y
++CONFIG_ARCH_MIGHT_HAVE_PC_PARPORT=y
++CONFIG_ARCH_MULTIPLATFORM=y
++CONFIG_ARCH_MULTI_V6_V7=y
++CONFIG_ARCH_MULTI_V7=y
++CONFIG_ARCH_OPTIONAL_KERNEL_RWX=y
++CONFIG_ARCH_OPTIONAL_KERNEL_RWX_DEFAULT=y
++CONFIG_ARCH_SELECT_MEMORY_MODEL=y
++CONFIG_ARCH_SPARSEMEM_ENABLE=y
++CONFIG_ARCH_STACKWALK=y
++CONFIG_ARCH_SUSPEND_POSSIBLE=y
++CONFIG_ARM=y
++CONFIG_ARM_AIROHA_SOC_CPUFREQ=y
++CONFIG_ARM_AMBA=y
++CONFIG_ARM_ARCH_TIMER=y
++CONFIG_ARM_ARCH_TIMER_EVTSTREAM=y
++CONFIG_ARM_CPU_SUSPEND=y
++CONFIG_ARM_GIC=y
++CONFIG_ARM_GIC_V3=y
++CONFIG_ARM_GIC_V3_ITS=y
++CONFIG_ARM_HAS_GROUP_RELOCS=y
++CONFIG_ARM_HEAVY_MB=y
++# CONFIG_ARM_HIGHBANK_CPUIDLE is not set
++CONFIG_ARM_L1_CACHE_SHIFT=6
++CONFIG_ARM_L1_CACHE_SHIFT_6=y
++CONFIG_ARM_PATCH_IDIV=y
++CONFIG_ARM_PATCH_PHYS_VIRT=y
++CONFIG_ARM_PSCI=y
++CONFIG_ARM_PSCI_FW=y
++# CONFIG_ARM_SMMU is not set
++CONFIG_ARM_THUMB=y
++CONFIG_ARM_UNWIND=y
++CONFIG_ARM_VIRT_EXT=y
++CONFIG_ATAGS=y
++CONFIG_AUTO_ZRELADDR=y
++CONFIG_BINFMT_FLAT_ARGVP_ENVP_ON_STACK=y
++CONFIG_BLK_DEV_SD=y
++CONFIG_BLK_MQ_PCI=y
++CONFIG_BLK_PM=y
++CONFIG_BSD_PROCESS_ACCT=y
++CONFIG_BSD_PROCESS_ACCT_V3=y
++CONFIG_CACHE_L2X0=y
++CONFIG_CC_HAVE_STACKPROTECTOR_TLS=y
++CONFIG_CLONE_BACKWARDS=y
++CONFIG_CMDLINE="rootfstype=squashfs,jffs2"
++CONFIG_CMDLINE_FROM_BOOTLOADER=y
++CONFIG_COMMON_CLK=y
++CONFIG_COMMON_CLK_EN7523=y
++CONFIG_COMPACT_UNEVICTABLE_DEFAULT=1
++CONFIG_COMPAT_32BIT_TIME=y
++CONFIG_CONTEXT_TRACKING=y
++CONFIG_CONTEXT_TRACKING_IDLE=y
++CONFIG_CPUFREQ_DT=y
++CONFIG_CPUFREQ_DT_PLATDEV=y
++CONFIG_CPU_32v6K=y
++CONFIG_CPU_32v7=y
++CONFIG_CPU_ABRT_EV7=y
++CONFIG_CPU_CACHE_V7=y
++CONFIG_CPU_CACHE_VIPT=y
++CONFIG_CPU_COPY_V6=y
++CONFIG_CPU_CP15=y
++CONFIG_CPU_CP15_MMU=y
++CONFIG_CPU_FREQ=y
++CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y
++# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE is not set
++CONFIG_CPU_FREQ_GOV_ATTR_SET=y
++CONFIG_CPU_FREQ_GOV_COMMON=y
++CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
++CONFIG_CPU_FREQ_GOV_ONDEMAND=y
++CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
++CONFIG_CPU_FREQ_GOV_POWERSAVE=y
++CONFIG_CPU_FREQ_GOV_USERSPACE=y
++CONFIG_CPU_FREQ_STAT=y
++CONFIG_CPU_HAS_ASID=y
++CONFIG_CPU_IDLE=y
++CONFIG_CPU_IDLE_GOV_MENU=y
++CONFIG_CPU_LITTLE_ENDIAN=y
++CONFIG_CPU_MITIGATIONS=y
++CONFIG_CPU_PABRT_V7=y
++CONFIG_CPU_PM=y
++CONFIG_CPU_RMAP=y
++CONFIG_CPU_SPECTRE=y
++CONFIG_CPU_THUMB_CAPABLE=y
++CONFIG_CPU_TLB_V7=y
++CONFIG_CPU_V7=y
++CONFIG_CRC16=y
++CONFIG_CRYPTO_DEFLATE=y
++CONFIG_CRYPTO_ECB=y
++CONFIG_CRYPTO_HASH_INFO=y
++CONFIG_CRYPTO_LIB_BLAKE2S_GENERIC=y
++CONFIG_CRYPTO_LIB_GF128MUL=y
++CONFIG_CRYPTO_LIB_UTILS=y
++CONFIG_CRYPTO_LZO=y
++CONFIG_CRYPTO_ZSTD=y
++CONFIG_CURRENT_POINTER_IN_TPIDRURO=y
++CONFIG_DCACHE_WORD_ACCESS=y
++CONFIG_DEBUG_INFO=y
++CONFIG_DEBUG_LL_INCLUDE="mach/debug-macro.S"
++CONFIG_DEBUG_MISC=y
++CONFIG_DEVMEM=y
++CONFIG_DEV_COREDUMP=y
++CONFIG_DMA_NEED_SYNC=y
++CONFIG_DMA_OPS_HELPERS=y
++CONFIG_DTC=y
++CONFIG_EDAC_ATOMIC_SCRUB=y
++CONFIG_EDAC_SUPPORT=y
++CONFIG_EXCLUSIVE_SYSTEM_RAM=y
++CONFIG_FIXED_PHY=y
++CONFIG_FIX_EARLYCON_MEM=y
++CONFIG_FS_IOMAP=y
++CONFIG_FUNCTION_ALIGNMENT=0
++CONFIG_FWNODE_MDIO=y
++CONFIG_FW_LOADER_PAGED_BUF=y
++CONFIG_FW_LOADER_SYSFS=y
++CONFIG_GENERIC_ALLOCATOR=y
++CONFIG_GENERIC_ARCH_TOPOLOGY=y
++CONFIG_GENERIC_BUG=y
++CONFIG_GENERIC_CLOCKEVENTS=y
++CONFIG_GENERIC_CLOCKEVENTS_BROADCAST=y
++CONFIG_GENERIC_CPU_AUTOPROBE=y
++CONFIG_GENERIC_CPU_DEVICES=y
++CONFIG_GENERIC_CPU_VULNERABILITIES=y
++CONFIG_GENERIC_EARLY_IOREMAP=y
++CONFIG_GENERIC_GETTIMEOFDAY=y
++CONFIG_GENERIC_IDLE_POLL_SETUP=y
++CONFIG_GENERIC_IRQ_EFFECTIVE_AFF_MASK=y
++CONFIG_GENERIC_IRQ_MIGRATION=y
++CONFIG_GENERIC_IRQ_MULTI_HANDLER=y
++CONFIG_GENERIC_IRQ_SHOW=y
++CONFIG_GENERIC_IRQ_SHOW_LEVEL=y
++CONFIG_GENERIC_LIB_DEVMEM_IS_ALLOWED=y
++CONFIG_GENERIC_MSI_IRQ=y
++CONFIG_GENERIC_PCI_IOMAP=y
++CONFIG_GENERIC_PHY=y
++CONFIG_GENERIC_PINCONF=y
++CONFIG_GENERIC_PINCTRL_GROUPS=y
++CONFIG_GENERIC_PINMUX_FUNCTIONS=y
++CONFIG_GENERIC_SCHED_CLOCK=y
++CONFIG_GENERIC_SMP_IDLE_THREAD=y
++CONFIG_GENERIC_STRNCPY_FROM_USER=y
++CONFIG_GENERIC_STRNLEN_USER=y
++CONFIG_GENERIC_TIME_VSYSCALL=y
++CONFIG_GENERIC_VDSO_32=y
++CONFIG_GPIOLIB_IRQCHIP=y
++CONFIG_GPIO_CDEV=y
++# CONFIG_GPIO_EN7523 is not set
++CONFIG_GPIO_GENERIC=y
++# CONFIG_HARDEN_BRANCH_HISTORY is not set
++# CONFIG_HARDEN_BRANCH_PREDICTOR is not set
++CONFIG_HARDIRQS_SW_RESEND=y
++CONFIG_HAS_DMA=y
++CONFIG_HAS_IOMEM=y
++CONFIG_HAS_IOPORT=y
++CONFIG_HAS_IOPORT_MAP=y
++CONFIG_HAVE_SMP=y
++CONFIG_HOTPLUG_CORE_SYNC=y
++CONFIG_HOTPLUG_CORE_SYNC_DEAD=y
++CONFIG_HOTPLUG_CPU=y
++CONFIG_HW_RANDOM=y
++CONFIG_HW_RANDOM_AIROHA=y
++CONFIG_HZ_FIXED=0
++CONFIG_I2C=y
++CONFIG_I2C_BOARDINFO=y
++CONFIG_I2C_CHARDEV=y
++CONFIG_I2C_HELPER_AUTO=y
++CONFIG_I2C_MT7621=y
++CONFIG_INITRAMFS_SOURCE=""
++# CONFIG_IOMMUFD is not set
++# CONFIG_IOMMU_DEBUGFS is not set
++# CONFIG_IOMMU_IO_PGTABLE_ARMV7S is not set
++# CONFIG_IOMMU_IO_PGTABLE_LPAE is not set
++CONFIG_IOMMU_SUPPORT=y
++# CONFIG_IO_STRICT_DEVMEM is not set
++CONFIG_IRQCHIP=y
++CONFIG_IRQSTACKS=y
++CONFIG_IRQ_DOMAIN=y
++CONFIG_IRQ_DOMAIN_HIERARCHY=y
++CONFIG_IRQ_FORCED_THREADING=y
++CONFIG_IRQ_MSI_LIB=y
++CONFIG_IRQ_TIME_ACCOUNTING=y
++CONFIG_IRQ_WORK=y
++# CONFIG_LEDS_BRIGHTNESS_HW_CHANGED is not set
++CONFIG_LEDS_PWM=y
++CONFIG_LIBFDT=y
++CONFIG_LOCK_DEBUGGING_SUPPORT=y
++CONFIG_LOCK_SPIN_ON_OWNER=y
++CONFIG_LZO_COMPRESS=y
++CONFIG_LZO_DECOMPRESS=y
++CONFIG_MAGIC_SYSRQ_SERIAL=y
++# CONFIG_MDIO_AIROHA is not set
++CONFIG_MDIO_BUS=y
++CONFIG_MDIO_DEVICE=y
++CONFIG_MDIO_DEVRES=y
++CONFIG_MFD_SYSCON=y
++CONFIG_MIGHT_HAVE_CACHE_L2X0=y
++CONFIG_MIGRATION=y
++CONFIG_MMU_LAZY_TLB_REFCOUNT=y
++CONFIG_MODULES_USE_ELF_REL=y
++CONFIG_MTD_NAND_CORE=y
++CONFIG_MTD_NAND_ECC=y
++CONFIG_MTD_NAND_ECC_SW_HAMMING=y
++CONFIG_MTD_NAND_MTK_BMT=y
++CONFIG_MTD_SPI_NAND=y
++CONFIG_MTD_SPI_NOR=y
++CONFIG_MTD_SPLIT_FIRMWARE=y
++CONFIG_MTD_SPLIT_FIT_FW=y
++CONFIG_MTD_UBI=y
++CONFIG_MTD_UBI_BEB_LIMIT=20
++CONFIG_MTD_UBI_BLOCK=y
++CONFIG_MTD_UBI_WL_THRESHOLD=4096
++CONFIG_MUTEX_SPIN_ON_OWNER=y
++CONFIG_NEED_DMA_MAP_STATE=y
++CONFIG_NEED_SRCU_NMI_SAFE=y
++CONFIG_NET_AIROHA=y
++# CONFIG_NET_AIROHA_FLOW_STATS is not set
++CONFIG_NET_AIROHA_NPU=y
++CONFIG_NET_EGRESS=y
++CONFIG_NET_FLOW_LIMIT=y
++CONFIG_NET_INGRESS=y
++CONFIG_NET_SELFTESTS=y
++CONFIG_NET_VENDOR_AIROHA=y
++# CONFIG_NET_VENDOR_MEDIATEK is not set
++CONFIG_NET_XGRESS=y
++CONFIG_NLS=y
++CONFIG_NO_HZ_COMMON=y
++CONFIG_NO_HZ_IDLE=y
++CONFIG_NR_CPUS=2
++CONFIG_NVMEM=y
++CONFIG_NVMEM_LAYOUTS=y
++CONFIG_NVMEM_SYSFS=y
++CONFIG_OF=y
++CONFIG_OF_ADDRESS=y
++CONFIG_OF_EARLY_FLATTREE=y
++CONFIG_OF_FLATTREE=y
++CONFIG_OF_GPIO=y
++CONFIG_OF_IRQ=y
++CONFIG_OF_KOBJ=y
++CONFIG_OF_MDIO=y
++CONFIG_OLD_SIGACTION=y
++CONFIG_OLD_SIGSUSPEND3=y
++CONFIG_OUTER_CACHE=y
++CONFIG_OUTER_CACHE_SYNC=y
++CONFIG_PADATA=y
++CONFIG_PAGE_BLOCK_MAX_ORDER=10
++CONFIG_PAGE_OFFSET=0xC0000000
++CONFIG_PAGE_POOL=y
++CONFIG_PAGE_SIZE_LESS_THAN_256KB=y
++CONFIG_PAGE_SIZE_LESS_THAN_64KB=y
++CONFIG_PARTITION_PERCPU=y
++CONFIG_PCI=y
++CONFIG_PCIEAER=y
++CONFIG_PCIEPORTBUS=y
++CONFIG_PCIE_MEDIATEK=y
++CONFIG_PCIE_PME=y
++CONFIG_PCI_DOMAINS=y
++CONFIG_PCI_DOMAINS_GENERIC=y
++CONFIG_PCI_MSI=y
++# CONFIG_PCS_AIROHA_AN7581 is not set
++# CONFIG_PCS_AIROHA_AN7583 is not set
++CONFIG_PERF_USE_VMALLOC=y
++CONFIG_PER_VMA_LOCK=y
++CONFIG_PGTABLE_LEVELS=2
++CONFIG_PHYLIB=y
++CONFIG_PHYLIB_LEDS=y
++# CONFIG_PHY_AIROHA_AN7583_PCIE is not set
++# CONFIG_PHY_AIROHA_AN7583_USB is not set
++CONFIG_PHY_AIROHA_PCIE=y
++# CONFIG_PHY_AIROHA_USB is not set
++CONFIG_PINCTRL=y
++CONFIG_PINCTRL_AIROHA=y
++CONFIG_PINCTRL_AIROHA_AN7563=y
++# CONFIG_PINCTRL_AIROHA_AN7581 is not set
++# CONFIG_PINCTRL_AIROHA_AN7583 is not set
++# CONFIG_PINCTRL_AIROHA_EN7523 is not set
++CONFIG_PM=y
++CONFIG_PM_CLK=y
++CONFIG_PM_GENERIC_DOMAINS=y
++CONFIG_PM_GENERIC_DOMAINS_OF=y
++CONFIG_PTP_1588_CLOCK_OPTIONAL=y
++CONFIG_PWM=y
++CONFIG_PWM_AIROHA=y
++CONFIG_RANDSTRUCT_NONE=y
++CONFIG_RAS=y
++CONFIG_RATIONAL=y
++CONFIG_REGMAP=y
++CONFIG_REGMAP_MMIO=y
++CONFIG_RESET_CONTROLLER=y
++CONFIG_RFS_ACCEL=y
++CONFIG_RPS=y
++CONFIG_RWSEM_SPIN_ON_OWNER=y
++CONFIG_SCSI=y
++CONFIG_SCSI_COMMON=y
++CONFIG_SERIAL_8250_AIROHA=y
++CONFIG_SERIAL_8250_EXTENDED=y
++CONFIG_SERIAL_8250_FSL=y
++# CONFIG_SERIAL_8250_SHARE_IRQ is not set
++CONFIG_SERIAL_MCTRL_GPIO=y
++CONFIG_SERIAL_OF_PLATFORM=y
++CONFIG_SGL_ALLOC=y
++CONFIG_SG_POOL=y
++CONFIG_SMP=y
++CONFIG_SMP_ON_UP=y
++CONFIG_SOCK_RX_QUEUE_MAPPING=y
++CONFIG_SOC_AIROHA_AN7563=y
++CONFIG_SOFTIRQ_ON_OWN_STACK=y
++CONFIG_SPARSE_IRQ=y
++CONFIG_SPI=y
++CONFIG_SPI_AIROHA_SNFI=y
++CONFIG_SPI_MASTER=y
++CONFIG_SPI_MEM=y
++CONFIG_STACKTRACE=y
++# CONFIG_SWAP is not set
++CONFIG_SWPHY=y
++CONFIG_SWP_EMULATE=y
++CONFIG_SYS_SUPPORTS_APM_EMULATION=y
++CONFIG_THREAD_INFO_IN_TASK=y
++CONFIG_TICK_CPU_ACCOUNTING=y
++CONFIG_TIMER_OF=y
++CONFIG_TIMER_PROBE=y
++CONFIG_TREE_RCU=y
++CONFIG_TREE_SRCU=y
++CONFIG_UBIFS_FS=y
++CONFIG_UNCOMPRESS_INCLUDE="debug/uncompress.h"
++CONFIG_UNWINDER_ARM=y
++CONFIG_USB=y
++CONFIG_USB_COMMON=y
++CONFIG_USB_SUPPORT=y
++CONFIG_USB_XHCI_HCD=y
++# CONFIG_USB_XHCI_MTK is not set
++# CONFIG_USB_XHCI_PLATFORM is not set
++CONFIG_USE_OF=y
++# CONFIG_VFP is not set
++CONFIG_WANT_DEV_COREDUMP=y
++CONFIG_WATCHDOG_CORE=y
++# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set
++CONFIG_XPS=y
++CONFIG_XXHASH=y
++CONFIG_XZ_DEC_ARM=y
++CONFIG_XZ_DEC_BCJ=y
++CONFIG_ZBOOT_ROM_BSS=0
++CONFIG_ZBOOT_ROM_TEXT=0
++CONFIG_ZLIB_DEFLATE=y
++CONFIG_ZLIB_INFLATE=y
++CONFIG_ZSTD_COMMON=y
++CONFIG_ZSTD_COMPRESS=y
++CONFIG_ZSTD_DECOMPRESS=y
++
++CONFIG_PCS_AN7563=y
++CONFIG_FWNODE_PCS=y
++CONFIG_PHY_COMMON_PROPS=y
++CONFIG_NET_DSA=y
++CONFIG_NET_DSA_MT7530=y
++CONFIG_NET_DSA_MT7530_MMIO=y
++CONFIG_NET_DSA_TAG_MTK=y
++# CONFIG_NET_DSA_MT7530_MDIO is not set
+diff --git a/target/linux/airoha/an7563/target.mk b/target/linux/airoha/an7563/target.mk
+new file mode 100644
+index 0000000000..081848cb51
+--- /dev/null
++++ b/target/linux/airoha/an7563/target.mk
+@@ -0,0 +1,11 @@
++ARCH:=arm
++SUBTARGET:=an7563
++BOARDNAME:=AN7563
++CPU_TYPE:=cortex-a7
++KERNELNAME:=Image dtbs
++FEATURES+=source-only
++
++define Target/Description
++	Build firmware images for Airoha an7563 (ARMv8 Cortex-A53 running
++	in AArch32 mode) based boards.
++endef
+diff --git a/target/linux/airoha/dts/an7563-evb.dts b/target/linux/airoha/dts/an7563-evb.dts
+new file mode 100644
+index 0000000000..f705434c6c
+--- /dev/null
++++ b/target/linux/airoha/dts/an7563-evb.dts
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/dts-v1/;
++
++/* Bootloader installs ATF here (BL31 resident region, ~256 KiB). */
++/memreserve/ 0x80000000 0x88000;
++
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include "an7563.dtsi"
++
++/ {
++	model = "Airoha AN7563 Evaluation Board";
++	compatible = "airoha,an7563-evb", "airoha,an7563", "airoha,en7581";
++
++	aliases {
++		serial0 = &uart1;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,115200 earlycon";
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@80000000 {
++		device_type = "memory";
++		reg = <0x80000000 0x20000000>;
++	};
++};
++
++&pcie0 {
++	status = "okay";
++};
++
++&pcie1 {
++	status = "okay";
++};
++
++&snfi {
++	status = "okay";
++};
++
++&i2c0 {
++	status = "okay";
++};
++
++&spi_nand {
++	airoha,bmt;
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "u-boot";
++			reg = <0x0 0x7c000>;
++			read-only;
++		};
++
++		partition@1 {
++			label = "u-boot-env";
++			reg = <0x7c000 0x4000>;
++		};
++
++		partition@2 {
++			label = "art";
++			reg = <0x80000 0x40000>;
++			read-only;
++		};
++
++		partition@3 {
++			compatible = "denx,fit";
++			label = "firmware";
++			reg = <0xc0000 0x4000000>;
++		};
++	};
++};
+diff --git a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+new file mode 100644
+index 0000000000..ee198608fb
+--- /dev/null
++++ b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+@@ -0,0 +1,206 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/dts-v1/;
++
++/* Bootloader installs ATF here (BL31 resident region, ~256 KiB). */
++/memreserve/ 0x80000000 0x88000;
++
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include "an7563.dtsi"
++
++/ {
++	model = "Xiaomi BE5000";
++	compatible = "xiaomi,be5000", "airoha,an7563", "airoha,en7581";
++
++	aliases {
++		led-boot = &led_status_orange;
++		led-failsafe = &led_status_orange;
++		led-running = &led_status_blue;
++		led-upgrade = &led_status_orange;
++		serial0 = &uart1;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,115200 earlycon";
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@80000000 {
++		device_type = "memory";
++		reg = <0x80000000 0x20000000>;
++	};
++
++	pwm-leds {
++		compatible = "pwm-leds";
++		pinctrl-names = "default";
++		pinctrl-0 = <&status_led_pins>;
++
++		led_status_blue: led-0 {
++			color = <LED_COLOR_ID_BLUE>;
++			function = LED_FUNCTION_STATUS;
++			pwms = <&an7563_pwm 1 4000000 0>;
++			max-brightness = <255>;
++			active-low;
++		};
++
++		led_status_orange: led-1 {
++			color = <LED_COLOR_ID_ORANGE>;
++			function = LED_FUNCTION_STATUS;
++			pwms = <&an7563_pwm 4 4000000 0>;
++			max-brightness = <255>;
++			active-low;
++			default-state = "on";
++		};
++	};
++};
++
++&an7563_pinctrl {
++	gpio-ranges = <&an7563_pinctrl 0 0 28>;
++
++	status_led_pins: status-led-pins {
++		mux {
++			function = "pwm";
++			groups = "gpio1", "gpio4";
++		};
++
++		conf {
++			pins = "gpio1", "gpio4";
++			output-enable;
++		};
++	};
++
++	wifi-enable-hog {
++		/* Stock BL2 drives GPIO 6 high from its embedded environment. */
++		gpio-hog;
++		gpios = <6 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "wifi-enable";
++	};
++};
++
++&an7563_pwm {
++	status = "okay";
++};
++
++&pcie0 {
++	ranges = <0x82000000 0 0x20000000 0x20000000 0 0x4000000>;
++	status = "okay";
++
++	pcie@0,0 {
++		device_type = "pci";
++		reg = <0x0000 0 0 0 0>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		ranges;
++
++		wifi@0,0 {
++			compatible = "pci14c3,7992";
++			reg = <0x0000 0 0 0 0>;
++			nvmem-cells = <&wifi_eeprom>;
++			nvmem-cell-names = "eeprom";
++		};
++	};
++};
++
++&pcie1 {
++	ranges = <0x82000000 0 0x24000000 0x24000000 0 0x4000000>;
++	status = "okay";
++};
++
++&snfi {
++	status = "okay";
++};
++
++&eth {
++	status = "okay";
++};
++
++&gdm1 {
++	status = "okay";
++};
++
++&i2c0 {
++	status = "okay";
++};
++
++&spi_nand {
++	airoha,bmt;
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "u-boot";
++			reg = <0x0 0x7c000>;
++			read-only;
++		};
++
++		partition@7c000 {
++			label = "u-boot-env";
++			reg = <0x7c000 0x4000>;
++		};
++
++		partition@80000 {
++			label = "art";
++			reg = <0x80000 0x40000>;
++			read-only;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				wifi_eeprom: eeprom@20000 {
++					reg = <0x20000 0x1e00>;
++				};
++			};
++		};
++
++		partition@c0000 {
++			compatible = "denx,fit";
++			label = "firmware";
++			reg = <0xc0000 0x4000000>;
++		};
++	};
++};
++
++&hsgmii_pcs {
++	status = "okay";
++};
++
++&gsw_mdio {
++	phy_2p5g: ethernet-phy@f {
++		compatible = "ethernet-phy-id03a2.a411";
++		reg = <15>;
++		reset-gpios = <&an7563_pinctrl 13 GPIO_ACTIVE_LOW>;
++		reset-assert-us = <1000000>;
++		reset-deassert-us = <100000>;
++	};
++};
++
++&gdm2 {
++	status = "okay";
++	phy-handle = <&phy_2p5g>;
++};
++
++&switch {
++	status = "okay";
++};
++
++&gsw_port1 {
++	label = "lan1";
++	status = "okay";
++};
++
++&gsw_port2 {
++	label = "lan2";
++	status = "okay";
++};
++
++&gsw_port3 {
++	label = "lan3";
++	status = "okay";
++};
+diff --git a/target/linux/airoha/dts/an7563.dtsi b/target/linux/airoha/dts/an7563.dtsi
+new file mode 100644
+index 0000000000..de10342ca6
+--- /dev/null
++++ b/target/linux/airoha/dts/an7563.dtsi
+@@ -0,0 +1,589 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++/*
++ * Airoha AN7563 / AN7552 SoC dtsi.
++ *
++ * AN7563 boots a dual Cortex-A53 cluster in 32-bit AArch32 mode, but
++ * its chip-SCU and SCU register windows match the EN7581 layout (the
++ * IOMUX_1 register sits at chip-SCU offset 0x214, not 0x210 as on
++ * EN7523). To share clk-en7523 / reset / pinctrl-airoha driver paths
++ * with EN7581, the SCU nodes carry an AN7563-specific compatible
++ * followed by the "airoha,en7581-{chip-,}scu" fallback compatible.
++ */
++
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/clock/en7523-clk.h>
++#include <dt-bindings/reset/airoha,en7581-reset.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	interrupt-parent = <&gic>;
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	psci {
++		compatible = "arm,psci-0.2";
++		method = "smc";
++	};
++
++	cpus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		cpu-map {
++			cluster0 {
++				core0 {
++					cpu = <&cpu0>;
++				};
++
++				core1 {
++					cpu = <&cpu1>;
++				};
++			};
++		};
++
++		cpu0: cpu@0 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x0>;
++			enable-method = "psci";
++			clock-frequency = <1000000000>;
++			clocks = <&cpufreq>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&cpufreq>;
++			power-domain-names = "perf";
++			next-level-cache = <&l2>;
++		};
++
++		cpu1: cpu@1 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x1>;
++			enable-method = "psci";
++			clock-frequency = <1000000000>;
++			clocks = <&cpufreq>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			power-domains = <&cpufreq>;
++			power-domain-names = "perf";
++			next-level-cache = <&l2>;
++		};
++
++		l2: l2-cache {
++			compatible = "cache";
++			cache-level = <2>;
++			cache-unified;
++		};
++	};
++
++	cpu_opp_table: opp-table {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-500000000 {
++			opp-hz = /bits/ 64 <500000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp0>;
++		};
++
++		opp-550000000 {
++			opp-hz = /bits/ 64 <550000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp1>;
++		};
++
++		opp-600000000 {
++			opp-hz = /bits/ 64 <600000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp2>;
++		};
++
++		opp-650000000 {
++			opp-hz = /bits/ 64 <650000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp3>;
++		};
++
++		opp-700000000 {
++			opp-hz = /bits/ 64 <700000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp4>;
++		};
++
++		opp-750000000 {
++			opp-hz = /bits/ 64 <750000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp5>;
++		};
++
++		opp-800000000 {
++			opp-hz = /bits/ 64 <800000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp6>;
++		};
++
++		opp-850000000 {
++			opp-hz = /bits/ 64 <850000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp7>;
++		};
++
++		opp-900000000 {
++			opp-hz = /bits/ 64 <900000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp8>;
++		};
++
++		opp-950000000 {
++			opp-hz = /bits/ 64 <950000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp9>;
++		};
++
++		opp-1000000000 {
++			opp-hz = /bits/ 64 <1000000000>;
++			clock-latency-ns = <100000>;
++			required-opps = <&smcc_opp10>;
++		};
++	};
++
++	cpu_smcc_opp_table: opp-table-smcc {
++		compatible = "operating-points-v2";
++
++		smcc_opp0: opp-0 {
++			opp-level = <0>;
++		};
++
++		smcc_opp1: opp-1 {
++			opp-level = <1>;
++		};
++
++		smcc_opp2: opp-2 {
++			opp-level = <2>;
++		};
++
++		smcc_opp3: opp-3 {
++			opp-level = <3>;
++		};
++
++		smcc_opp4: opp-4 {
++			opp-level = <4>;
++		};
++
++		smcc_opp5: opp-5 {
++			opp-level = <5>;
++		};
++
++		smcc_opp6: opp-6 {
++			opp-level = <6>;
++		};
++
++		smcc_opp7: opp-7 {
++			opp-level = <7>;
++		};
++
++		smcc_opp8: opp-8 {
++			opp-level = <8>;
++		};
++
++		smcc_opp9: opp-9 {
++			opp-level = <9>;
++		};
++
++		smcc_opp10: opp-10 {
++			opp-level = <10>;
++		};
++	};
++
++	timer {
++		compatible = "arm,armv8-timer";
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW>;
++	};
++
++	clk25m: oscillator {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <25000000>;
++		clock-output-names = "clkxtal";
++	};
++
++	sys_hclk: clk-oscillator-100mhz {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <100000000>;
++		clock-output-names = "sys_hclk";
++	};
++
++	i2cclock: clock-i2c {
++		#clock-cells = <0>;
++		compatible = "fixed-clock";
++
++		/* 20 MHz */
++		clock-frequency = <20000000>;
++	};
++
++	soc {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		cpufreq: performance-domain@1efbe7c0 {
++			compatible = "airoha,an7563-cpufreq";
++			reg = <0x1efbe7c0 0x4>;
++			operating-points-v2 = <&cpu_smcc_opp_table>;
++			#power-domain-cells = <0>;
++			#clock-cells = <0>;
++		};
++
++		gic: interrupt-controller@9000000 {
++			compatible = "arm,gic-v3";
++			interrupt-controller;
++			#interrupt-cells = <3>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			reg = <0x09000000 0x20000>,
++			      <0x09080000 0x80000>,
++			      <0x09400000 0x2000>,
++			      <0x09500000 0x2000>,
++			      <0x09600000 0x20000>;
++			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_LOW>;
++		};
++
++		chip_scu: syscon@1fa20000 {
++			compatible = "airoha,an7563-chip-scu",
++				     "airoha,en7581-chip-scu", "syscon";
++			reg = <0x1fa20000 0x388>;
++		};
++
++		scu: system-controller@1fb00000 {
++			compatible = "airoha,an7563-scu",
++				     "airoha,en7581-scu", "syscon";
++			reg = <0x1fb00000 0x970>;
++
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++		};
++
++		system-controller@1fbf0200 {
++			compatible = "airoha,en7581-gpio-sysctl", "syscon",
++				     "simple-mfd";
++			reg = <0x1fbf0200 0xc0>;
++
++			an7563_pwm: pwm {
++				compatible = "airoha,en7581-pwm";
++				#pwm-cells = <3>;
++				status = "disabled";
++			};
++
++			an7563_pinctrl: pinctrl {
++				compatible = "airoha,an7563-pinctrl";
++
++				interrupt-parent = <&gic>;
++				interrupts = <GIC_SPI 26 IRQ_TYPE_LEVEL_HIGH>;
++
++				gpio-controller;
++				#gpio-cells = <2>;
++
++				interrupt-controller;
++				#interrupt-cells = <2>;
++
++				i2c_pins: i2c-pins {
++					mux {
++						function = "i2c";
++						groups = "i2c";
++					};
++				};
++			};
++		};
++
++		uart1: serial@1fbf0000 {
++			compatible = "ns16550";
++			reg = <0x1fbf0000 0x30>;
++			reg-io-width = <4>;
++			reg-shift = <2>;
++			interrupts = <GIC_SPI 18 IRQ_TYPE_LEVEL_HIGH>;
++			clock-frequency = <1843200>;
++		};
++
++		watchdog@1fbf0100 {
++			compatible = "airoha,en7523-wdt";
++			reg = <0x1fbf0100 0x38>;
++
++			clocks = <&sys_hclk>;
++			clock-names = "bus";
++		};
++
++		uart2: serial@1fbf0300 {
++			compatible = "airoha,en7523-uart";
++			reg = <0x1fbf0300 0x30>;
++			reg-io-width = <4>;
++			reg-shift = <2>;
++			interrupts = <GIC_SPI 32 IRQ_TYPE_LEVEL_HIGH>;
++			clock-frequency = <7372800>;
++
++			status = "disabled";
++		};
++
++		hsuart3: serial@1fbe1000 {
++			compatible = "airoha,en7523-uart";
++			reg = <0x1fbe1000 0x40>;
++			reg-io-width = <4>;
++			reg-shift = <2>;
++			interrupts = <GIC_SPI 54 IRQ_TYPE_LEVEL_HIGH>;
++			clock-frequency = <7372800>;
++
++			status = "disabled";
++		};
++
++
++		i2c0: i2c@1fbf8000 {
++			compatible = "airoha,an7563-i2c", "mediatek,mt7621-i2c";
++			reg = <0x1fbf8000 0x100>;
++
++			clocks = <&i2cclock>;
++
++			/* 100 kHz */
++			clock-frequency = <100000>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			pinctrl-names = "default";
++			pinctrl-0 = <&i2c_pins>;
++
++			status = "disabled";
++		};
++
++		snfi: spi@1fa10000 {
++			compatible = "airoha,an7563-snand", "airoha,en7523-snand",
++				     "airoha,en7581-snand";
++			reg = <0x1fa10000 0x140>,
++			      <0x1fa11000 0x160>;
++
++			clocks = <&scu EN7523_CLK_SPI>;
++			clock-names = "spi";
++
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			status = "disabled";
++
++			spi_nand: nand@0 {
++				compatible = "spi-nand";
++				reg = <0>;
++				spi-max-frequency = <50000000>;
++				spi-tx-bus-width = <1>;
++				spi-rx-bus-width = <2>;
++			};
++		};
++
++		hsgmii_pcs: pcs@1faf3000 {
++			compatible = "airoha,an7563-pcs";
++			reg = <0x1faf3000 0x2000>, <0x1fa80000 0x6400>;
++			reg-names = "ana", "mac";
++			airoha,scu = <&scu>;
++			#pcs-cells = <0>;
++			status = "disabled";
++		};
++
++		eth: ethernet@1fb50000 {
++			compatible = "airoha,an7563-eth";
++			reg = <0x1fb50000 0x2600>,
++			      <0x1fb54000 0x2000>,
++			      <0x1fb56000 0x2000>;
++			reg-names = "fe", "qdma0", "qdma1";
++
++			resets = <&scu EN7581_FE_RST>,
++				 <&scu EN7581_FE_PDMA_RST>,
++				 <&scu EN7581_FE_QDMA_RST>,
++				 <&scu EN7581_DUAL_HSI0_MAC_RST>,
++				 <&scu EN7581_DUAL_HSI1_MAC_RST>,
++				 <&scu EN7581_HSI_MAC_RST>;
++			reset-names = "fe", "pdma", "qdma",
++				      "hsi0-mac", "hsi1-mac",
++				      "hsi-mac";
++
++			interrupts = <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>;
++
++			status = "disabled";
++
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			gdm1: ethernet@1 {
++				compatible = "airoha,eth-mac";
++				reg = <1>;
++				phy-mode = "internal";
++				status = "disabled";
++
++				fixed-link {
++					speed = <10000>;
++					full-duplex;
++					pause;
++				};
++			};
++			gdm2: ethernet@2 {
++				compatible = "airoha,eth-mac";
++				reg = <2>;
++				phy-mode = "2500base-x";
++				pcs-handle = <&hsgmii_pcs>;
++				status = "disabled";
++			};
++		};
++
++		switch: switch@1fb58000 {
++			compatible = "airoha,an7563-switch";
++			reg = <0x1fb58000 0x8000>;
++			resets = <&scu EN7581_GSW_RST>;
++
++			interrupt-controller;
++			#interrupt-cells = <1>;
++			interrupt-parent = <&gic>;
++			interrupts = <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
++
++			status = "disabled";
++
++			ethernet-ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				gsw_port1: port@1 {
++					reg = <1>;
++					phy-mode = "internal";
++					phy-handle = <&gsw_phy1>;
++					status = "disabled";
++				};
++
++				gsw_port2: port@2 {
++					reg = <2>;
++					phy-mode = "internal";
++					phy-handle = <&gsw_phy2>;
++					status = "disabled";
++				};
++
++				gsw_port3: port@3 {
++					reg = <3>;
++					phy-mode = "internal";
++					phy-handle = <&gsw_phy3>;
++					status = "disabled";
++				};
++
++				gsw_port4: port@4 {
++					reg = <4>;
++					phy-mode = "internal";
++					phy-handle = <&gsw_phy4>;
++					status = "disabled";
++				};
++
++				port@6 {
++					reg = <6>;
++					ethernet = <&gdm1>;
++					phy-mode = "internal";
++
++					fixed-link {
++						speed = <10000>;
++						full-duplex;
++						pause;
++					};
++				};
++			};
++
++			gsw_mdio: mdio {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				gsw_phy1: ethernet-phy@9 {
++					reg = <9>;
++				};
++
++				gsw_phy2: ethernet-phy@a {
++					reg = <10>;
++				};
++
++				gsw_phy3: ethernet-phy@b {
++					reg = <11>;
++				};
++
++				gsw_phy4: ethernet-phy@c {
++					reg = <12>;
++				};
++			};
++		};
++
++		pcie0: pcie@1fa91000 {
++			compatible = "airoha,an7563-pcie";
++			device_type = "pci";
++			reg = <0x1fa91000 0x1000>;
++			reg-names = "port0";
++			linux,pci-domain = <0>;
++			#address-cells = <3>;
++			#size-cells = <2>;
++			interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "pcie_irq";
++			clocks = <&scu EN7523_CLK_PCIE>;
++			clock-names = "sys_ck0";
++			bus-range = <0x00 0xff>;
++			ranges = <0x82000000 0 0x20000000 0x20000000 0 0x2000000>;
++
++			status = "disabled";
++
++			#interrupt-cells = <1>;
++			interrupt-map-mask = <0 0 0 7>;
++			interrupt-map = <0 0 0 1 &pcie_intc0 0>,
++					<0 0 0 2 &pcie_intc0 1>,
++					<0 0 0 3 &pcie_intc0 2>,
++					<0 0 0 4 &pcie_intc0 3>;
++
++			pcie_intc0: interrupt-controller {
++				interrupt-controller;
++				#address-cells = <0>;
++				#interrupt-cells = <1>;
++			};
++		};
++
++		pcie1: pcie@1fa92000 {
++			compatible = "airoha,an7563-pcie";
++			device_type = "pci";
++			reg = <0x1fa92000 0x1000>;
++			reg-names = "port1";
++			linux,pci-domain = <1>;
++			#address-cells = <3>;
++			#size-cells = <2>;
++			interrupts = <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "pcie_irq";
++			clocks = <&scu EN7523_CLK_PCIE>;
++			clock-names = "sys_ck1";
++			bus-range = <0x00 0xff>;
++			ranges = <0x82000000 0 0x22000000 0x22000000 0 0x2000000>;
++
++			status = "disabled";
++
++			#interrupt-cells = <1>;
++			interrupt-map-mask = <0 0 0 7>;
++			interrupt-map = <0 0 0 1 &pcie_intc1 0>,
++					<0 0 0 2 &pcie_intc1 1>,
++					<0 0 0 3 &pcie_intc1 2>,
++					<0 0 0 4 &pcie_intc1 3>;
++
++			pcie_intc1: interrupt-controller {
++				interrupt-controller;
++				#address-cells = <0>;
++				#interrupt-cells = <1>;
++			};
++		};
++	};
++};
+diff --git a/target/linux/airoha/image/Makefile b/target/linux/airoha/image/Makefile
+index 52fcaaad54..b412b0297c 100644
+--- a/target/linux/airoha/image/Makefile
++++ b/target/linux/airoha/image/Makefile
+@@ -1,6 +1,7 @@
+ include $(TOPDIR)/rules.mk
+ include $(INCLUDE_DIR)/image.mk
+ 
++loadaddr-$(CONFIG_TARGET_airoha_an7563) := 0x80200000
+ loadaddr-$(CONFIG_TARGET_airoha_an7581) := 0x80200000
+ loadaddr-$(CONFIG_TARGET_airoha_an7583) := 0x80200000
+ loadaddr-$(CONFIG_TARGET_airoha_en7523) := 0x80200000
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+new file mode 100644
+index 0000000000..7e352f0d4a
+--- /dev/null
++++ b/target/linux/airoha/image/an7563.mk
+@@ -0,0 +1,30 @@
++define Target/Description
++	Build firmware images for Airoha AN7563 (ARMv8 Cortex-A53 running
++	in AArch32 mode) based boards.
++endef
++
++define Build/an7563-uboot
++  cat $(STAGING_DIR_IMAGE)/an7563_$1-u-boot.bin >> $@
++endef
++
++define Device/airoha_an7563-evb
++  DEVICE_VENDOR := Airoha
++  DEVICE_MODEL := AN7563 Evaluation Board
++  DEVICE_DTS := an7563-evb
++  KERNEL_LOADADDR := 0x80088000
++  ARTIFACT/u-boot.bin := an7563-uboot rfb
++  ARTIFACTS := u-boot.bin
++endef
++TARGET_DEVICES += airoha_an7563-evb
++
++define Device/xiaomi_be5000
++  DEVICE_VENDOR := Xiaomi
++  DEVICE_MODEL := BE5000
++  DEVICE_DTS := an7563-xiaomi-be5000
++  DEVICE_PACKAGES := kmod-phy-airoha-en8811h \
++	kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls iw
++  KERNEL_LOADADDR := 0x80088000
++  ARTIFACT/u-boot.bin := an7563-uboot xiaomi_be5000
++  ARTIFACTS := u-boot.bin
++endef
++TARGET_DEVICES += xiaomi_be5000
+-- 
+2.47.3
+

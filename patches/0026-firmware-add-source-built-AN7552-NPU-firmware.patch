@@ -1,0 +1,2159 @@
+From 24b4a678b7bfa97a5a58c393055c2ec859129551 Mon Sep 17 00:00:00 2001
+From: Iscle <albertiscle9@gmail.com>
+Date: Sun, 27 Sep 2026 23:00:57 +0200
+Subject: [PATCH 026/162] firmware: add source-built AN7552 NPU firmware
+
+Implement MT7992 transmit submission and completion, receive reordering, replay protection and PPE forwarding on the two RISC-V cores. Define a versioned image header and ownership handshakes, including replay-state snapshots and cooperative shutdown.
+
+Build the firmware with the bare-metal RISC-V toolchain. Include host tests for replay counters, descriptor ownership, packet classification and completion parsing; no device settings or calibration are included.
+---
+ package/firmware/an7552-npu-firmware/Makefile |  40 +++
+ .../firmware/an7552-npu-firmware/src/COPYING  |  19 ++
+ .../firmware/an7552-npu-firmware/src/Makefile |  48 ++++
+ .../an7552-npu-firmware/src/README.md         |  53 ++++
+ .../an7552-npu-firmware/src/an7552.ld         |  25 ++
+ .../an7552-npu-firmware/src/firmware-abi.h    |  27 ++
+ .../firmware/an7552-npu-firmware/src/main.c   | 192 +++++++++++++++
+ .../an7552-npu-firmware/src/native-tx.c.inc   | 180 ++++++++++++++
+ .../firmware/an7552-npu-firmware/src/pn.c.inc |  70 ++++++
+ .../an7552-npu-firmware/src/ppe.c.inc         | 114 +++++++++
+ .../an7552-npu-firmware/src/protocol.h        |  53 ++++
+ .../an7552-npu-firmware/src/rro.c.inc         | 233 ++++++++++++++++++
+ .../an7552-npu-firmware/src/rx-parse.h        | 116 +++++++++
+ .../an7552-npu-firmware/src/rx-security.c.inc |  79 ++++++
+ .../firmware/an7552-npu-firmware/src/start.S  |  50 ++++
+ .../an7552-npu-firmware/src/station.c.inc     |  46 ++++
+ .../an7552-npu-firmware/src/tests/pn.c        | 159 ++++++++++++
+ .../src/tests/rx-ownership.c                  | 150 +++++++++++
+ .../an7552-npu-firmware/src/tests/rx-parse.c  |  73 ++++++
+ .../src/tests/station-frame.c                 |  55 +++++
+ .../an7552-npu-firmware/src/tests/txfree.c    |  52 ++++
+ .../an7552-npu-firmware/src/txfree.c.inc      | 135 ++++++++++
+ 22 files changed, 1969 insertions(+)
+ create mode 100644 package/firmware/an7552-npu-firmware/Makefile
+ create mode 100644 package/firmware/an7552-npu-firmware/src/COPYING
+ create mode 100644 package/firmware/an7552-npu-firmware/src/Makefile
+ create mode 100644 package/firmware/an7552-npu-firmware/src/README.md
+ create mode 100644 package/firmware/an7552-npu-firmware/src/an7552.ld
+ create mode 100644 package/firmware/an7552-npu-firmware/src/firmware-abi.h
+ create mode 100644 package/firmware/an7552-npu-firmware/src/main.c
+ create mode 100644 package/firmware/an7552-npu-firmware/src/native-tx.c.inc
+ create mode 100644 package/firmware/an7552-npu-firmware/src/pn.c.inc
+ create mode 100644 package/firmware/an7552-npu-firmware/src/ppe.c.inc
+ create mode 100644 package/firmware/an7552-npu-firmware/src/protocol.h
+ create mode 100644 package/firmware/an7552-npu-firmware/src/rro.c.inc
+ create mode 100644 package/firmware/an7552-npu-firmware/src/rx-parse.h
+ create mode 100644 package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+ create mode 100644 package/firmware/an7552-npu-firmware/src/start.S
+ create mode 100644 package/firmware/an7552-npu-firmware/src/station.c.inc
+ create mode 100644 package/firmware/an7552-npu-firmware/src/tests/pn.c
+ create mode 100644 package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
+ create mode 100644 package/firmware/an7552-npu-firmware/src/tests/rx-parse.c
+ create mode 100644 package/firmware/an7552-npu-firmware/src/tests/station-frame.c
+ create mode 100644 package/firmware/an7552-npu-firmware/src/tests/txfree.c
+ create mode 100644 package/firmware/an7552-npu-firmware/src/txfree.c.inc
+
+diff --git a/package/firmware/an7552-npu-firmware/Makefile b/package/firmware/an7552-npu-firmware/Makefile
+new file mode 100644
+index 0000000000..e1472ee25b
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/Makefile
+@@ -0,0 +1,40 @@
++# SPDX-License-Identifier: GPL-2.0-only
++include $(TOPDIR)/rules.mk
++
++PKG_NAME:=an7552-npu-firmware
++PKG_VERSION:=1
++PKG_RELEASE:=1
++PKG_LICENSE:=MIT
++PKG_LICENSE_FILES:=COPYING
++PKG_BUILD_DEPENDS:=riscv32-elf-gcc/host
++PKG_BUILD_PARALLEL:=1
++
++include $(INCLUDE_DIR)/package.mk
++
++define Package/an7552-npu-firmware
++  SECTION:=firmware
++  CATEGORY:=Firmware
++  TITLE:=Source-built AN7552 network processor firmware
++  DEPENDS:=@TARGET_airoha_an7563
++endef
++
++define Package/an7552-npu-firmware/description
++ Firmware for the two RISC-V network processor cores in the AN7552/AN7563.
++ Implements MT7992 transmit, receive reordering, replay protection and
++ hardware PPE forwarding. Built from source with a bare-metal RISC-V compiler.
++endef
++
++define Build/Configure
++endef
++
++define Build/Compile
++	+$(MAKE) $(PKG_JOBS) -C $(PKG_BUILD_DIR) \
++		CROSS_COMPILE="$(STAGING_DIR_HOSTPKG)/riscv32-elf/bin/riscv32-unknown-elf-"
++endef
++
++define Package/an7552-npu-firmware/install
++	$(INSTALL_DIR) $(1)/lib/firmware/airoha
++	$(INSTALL_DATA) $(PKG_BUILD_DIR)/build/an7552.bin $(1)/lib/firmware/airoha/an7552.bin
++endef
++
++$(eval $(call BuildPackage,an7552-npu-firmware))
+diff --git a/package/firmware/an7552-npu-firmware/src/COPYING b/package/firmware/an7552-npu-firmware/src/COPYING
+new file mode 100644
+index 0000000000..8106543a79
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/COPYING
+@@ -0,0 +1,19 @@
++MIT License
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in
++all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++THE SOFTWARE.
+diff --git a/package/firmware/an7552-npu-firmware/src/Makefile b/package/firmware/an7552-npu-firmware/src/Makefile
+new file mode 100644
+index 0000000000..d18dd69a67
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/Makefile
+@@ -0,0 +1,48 @@
++# SPDX-License-Identifier: MIT
++LLVM ?= /usr/bin
++ifneq ($(CROSS_COMPILE),)
++CC := $(CROSS_COMPILE)gcc
++OBJCOPY := $(CROSS_COMPILE)objcopy
++else
++CC := $(LLVM)/clang
++OBJCOPY := $(LLVM)/llvm-objcopy
++COMPILER_FLAGS := --target=riscv32-unknown-elf
++LINKER_FLAGS := -fuse-ld=lld
++endif
++CFLAGS := $(COMPILER_FLAGS) -march=rv32imc_zicsr_zifencei \
++	-mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0 \
++	-ffreestanding -fno-builtin -fno-pic -fno-pie -fno-strict-aliasing \
++	-fno-unwind-tables -fno-asynchronous-unwind-tables \
++	-ffile-prefix-map=$(CURDIR)=. -Os -g \
++	-Wall -Wextra -Werror -ffunction-sections -fdata-sections
++
++all: build/an7552.bin
++
++build:
++	mkdir -p $@
++
++build/%.o: %.c protocol.h firmware-abi.h native-tx.c.inc station.c.inc txfree.c.inc rro.c.inc ppe.c.inc pn.c.inc rx-security.c.inc rx-parse.h | build
++	$(CC) $(CFLAGS) -c $< -o $@
++
++build/start.o: start.S firmware-abi.h | build
++	$(CC) $(CFLAGS) -c $< -o $@
++
++build/an7552.elf: build/start.o build/main.o an7552.ld
++	$(CC) $(CFLAGS) -nostdlib $(LINKER_FLAGS) -Wl,--gc-sections,--no-relax \
++		-Wl,-T,an7552.ld,-Map,build/an7552.map $(filter %.o,$^) -o $@
++
++build/an7552.bin: build/an7552.elf
++	$(OBJCOPY) -O binary $< $@
++
++.PHONY: all
++
++HOSTCC ?= cc
++TESTS := pn rx-ownership rx-parse station-frame txfree
++
++build/test-%: tests/%.c $(wildcard *.h *.c.inc) | build
++	$(HOSTCC) -O2 -Wall -Wextra -Werror $< -o $@
++
++check: $(addprefix build/test-,$(TESTS))
++	@set -e; for test in $^; do $$test; done
++
++.PHONY: check
+diff --git a/package/firmware/an7552-npu-firmware/src/README.md b/package/firmware/an7552-npu-firmware/src/README.md
+new file mode 100644
+index 0000000000..9e1545c1b4
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/README.md
+@@ -0,0 +1,53 @@
++# AN7552 NPU firmware
++
++MIT-licensed firmware for the two RISC-V network-processor cores used by
++Airoha AN7552/AN7563. This is a new implementation; it does not contain the
++Xiaomi NPU binary. The MT7992 radio still requires its separate MediaTek
++WM, WA and DSP firmware.
++
++The OpenWrt package builds the bare-metal RISC-V toolchain and installs
++`/lib/firmware/airoha/an7552.bin`. No network settings, credentials,
++regulatory country, device MAC address or calibration data are compiled in.
++
++For a standalone build:
++
++```
++make CROSS_COMPILE=/path/to/riscv32-unknown-elf-
++make check
++```
++
++The host tests exercise replay counters, packet classification, receive
++buffer ownership, station frame validation and transmit completion parsing.
++They use Linux virtual-memory mappings to simulate the reserved workspace.
++
++## Interface
++
++`firmware-abi.h` defines the little-endian image header and ABI version.
++The Linux driver checks the header, image bounds, entry point, core count
++and each core's runtime ABI announcement before enabling packet queues.
++`protocol.h` defines the shared-memory regions and queue sizes. The device
++tree must reserve the firmware workspace and packet buffers before boot.
++
++Core 0 submits Wi-Fi transmit descriptors and processes transmit completion.
++Core 1 processes receive reordering, replay checks and Ethernet PPE input.
++Queue enable/active handshakes transfer ownership between Linux and the
++firmware. A separate park handshake stops both cores before driver teardown
++or a new firmware load. Cross-core state publication uses RISC-V fences.
++
++The fast receive path accepts authorized, individually addressed CCMP data
++with supported IPv4/IPv6 TCP/UDP headers. Unsupported packet layouts and
++traffic requiring normal stack processing go to Linux. Replay checks use
++per-station, per-TID counters; a snapshot command revokes the old entry while
++exporting its counters for radio recovery. Counter errors must not fall back
++to stale host state.
++
++Transmit key counters belong to the radio hardware. The MT7992 driver,
++not this firmware, saves and restores those counters across radio recovery.
++
++## Development
++
++Hardware tests must verify actual delivery and checksums as well as offload
++counters. A flow being bound in the PPE is not proof that packets reached
++the Wi-Fi client. Test both directions, both bands, IPv4/IPv6, key rotation,
++radio recovery and driver teardown. Keep configuration overlays and factory
++calibration outside generic firmware artifacts.
+diff --git a/package/firmware/an7552-npu-firmware/src/an7552.ld b/package/firmware/an7552-npu-firmware/src/an7552.ld
+new file mode 100644
+index 0000000000..d93bf2f2bc
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/an7552.ld
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: MIT */
++OUTPUT_ARCH(riscv)
++ENTRY(_start)
++MEMORY {
++	CODE (rx) : ORIGIN = 0x84000000, LENGTH = 0x10000
++	LOCAL (rw) : ORIGIN = 0x3e900000, LENGTH = 0x3000
++	STACK (rw) : ORIGIN = 0x84100000, LENGTH = 0x4000
++}
++SECTIONS {
++	.fw_header : { __image_start = .; KEEP(*(.fw_header)) } > CODE
++	.init : { KEEP(*(.init)) } > CODE
++	.text : { *(.text .text.*) } > CODE
++	.rodata : { *(.rodata .rodata.*) } > CODE
++	__image_size = . - __image_start;
++	__entry_offset = _start - __image_start;
++	.data : { *(.data .data.* .sdata .sdata.*) } > LOCAL
++	.bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) } > LOCAL
++	.stacks (NOLOAD) : { __stack_base = .; . += 0x4000; } > STACK
++	/DISCARD/ : { *(.comment .note.* .eh_frame*) }
++}
++/* The firmware intentionally has no runtime-initialized global state. */
++ASSERT(SIZEOF(.data) == 0, "unexpected initialized data")
++ASSERT(SIZEOF(.bss) == 0, "unexpected BSS")
++
++ASSERT(SIZEOF(.fw_header) == 32, "invalid firmware header size")
+diff --git a/package/firmware/an7552-npu-firmware/src/firmware-abi.h b/package/firmware/an7552-npu-firmware/src/firmware-abi.h
+new file mode 100644
+index 0000000000..47810910c0
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/firmware-abi.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef AN7552_FIRMWARE_ABI_H
++#define AN7552_FIRMWARE_ABI_H
++
++/* All on-disk fields are little-endian 32-bit words. */
++#define AN7552_FW_MAGIC 0x3255504e
++#define AN7552_FW_FORMAT_VERSION 1
++#define AN7552_FW_ABI_VERSION 1
++#define AN7552_FW_HEADER_SIZE 32
++#define AN7552_FW_CORES 2
++#define AN7552_FW_MAX_SIZE 0x10000
++
++/* Runtime ABI announcement, one word per core in shared SRAM. */
++#define AN7552_FW_RUNTIME_ABI 0x1f0
++
++/* Header: magic, format, ABI, header size, image size, entry offset,
++ * core count, reserved (must be zero).
++ */
++#define AN7552_FW_FORMAT_OFFSET 4
++#define AN7552_FW_ABI_OFFSET 8
++#define AN7552_FW_HEADER_SIZE_OFFSET 12
++#define AN7552_FW_IMAGE_SIZE_OFFSET 16
++#define AN7552_FW_ENTRY_OFFSET 20
++#define AN7552_FW_CORES_OFFSET 24
++#define AN7552_FW_RESERVED_OFFSET 28
++
++#endif
+diff --git a/package/firmware/an7552-npu-firmware/src/main.c b/package/firmware/an7552-npu-firmware/src/main.c
+new file mode 100644
+index 0000000000..ee28fc5106
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/main.c
+@@ -0,0 +1,192 @@
++/* SPDX-License-Identifier: MIT */
++#include <stdint.h>
++#include "protocol.h"
++#include "firmware-abi.h"
++
++static inline void barrier(void)
++{
++	__asm__ volatile("fence iorw, iorw" ::: "memory");
++}
++
++static uint32_t read32(uint32_t address)
++{
++	return *(volatile uint32_t *)(uintptr_t)address;
++}
++
++static void tdma_receive(volatile uint32_t *state, uint32_t *consumer,
++			 uint32_t *reclaim, uint32_t band)
++{
++	volatile uint32_t *enable =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_TDMA_CONTROL);
++	volatile uint32_t *forward =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_FORWARD_CONTROL);
++	volatile uint32_t *work;
++	volatile uint32_t *descriptor;
++	uint32_t control, length;
++	uint32_t registers = 0x1fb50900 + band * 16;
++
++	if (!*enable) {
++		*consumer = 0;
++		*reclaim = 0;
++		state[12] &= ~(1U << band);
++		return;
++	}
++	if (!(state[12] & (1U << band))) {
++		*consumer = read32(registers + 12) % AN7552_TDMA_COUNT;
++		*reclaim = *consumer;
++	}
++	state[12] |= 1U << band;
++	if (forward[0] && (forward[1] == 2 || forward[1] == band)) {
++		work = (void *)(uintptr_t)(AN7552_FORWARD_WORK_NPU +
++					   (band * AN7552_TDMA_COUNT +
++					    *reclaim) *
++						   16);
++		if (work[0] == 3) {
++			barrier();
++			descriptor =
++				(void *)(uintptr_t)(AN7552_TDMA_RING_NPU +
++						    (band * AN7552_TDMA_COUNT +
++						     *reclaim) *
++							    32);
++			descriptor[1] = AN7552_TDMA_BUFFER_SIZE;
++			work[0] = 0;
++			barrier();
++			*(volatile uint32_t *)(uintptr_t)(registers + 8) =
++				*reclaim;
++			*reclaim = (*reclaim + 1) % AN7552_TDMA_COUNT;
++			forward[9]++;
++		}
++		work = (void *)(uintptr_t)(AN7552_FORWARD_WORK_NPU +
++					   (band * AN7552_TDMA_COUNT +
++					    *consumer) *
++						   16);
++		if (work[0])
++			return;
++	}
++	descriptor =
++		(void *)(uintptr_t)(AN7552_TDMA_RING_NPU +
++				    (band * AN7552_TDMA_COUNT + *consumer) *
++					    32);
++	control = descriptor[1];
++	if (!(control & 0x80000000))
++		return;
++	barrier();
++	length = control & 0xffff;
++	if (!length || length > AN7552_TDMA_BUFFER_SIZE ||
++	    descriptor[2] != AN7552_TDMA_BUFFER_HOST +
++				     (band * AN7552_TDMA_COUNT + *consumer) *
++					     AN7552_TDMA_BUFFER_SIZE) {
++		state[14]++;
++		*enable = 0;
++		return;
++	}
++	state[5]++;
++	state[7] = length;
++	state[8] = descriptor[4];
++	state[9] = descriptor[5];
++	state[10] = descriptor[6];
++	state[11] = descriptor[7];
++	if (forward[0] && (forward[1] == 2 || forward[1] == band)) {
++		work = (void *)(uintptr_t)(AN7552_FORWARD_WORK_NPU +
++					   (band * AN7552_TDMA_COUNT +
++					    *consumer) *
++						   16);
++		work[1] = length;
++		work[2] = descriptor[4];
++		work[3] = descriptor[6] >> 24;
++		barrier();
++		work[0] = 1;
++		forward[8]++;
++		*consumer = (*consumer + 1) % AN7552_TDMA_COUNT;
++		return;
++	}
++	descriptor[1] = AN7552_TDMA_BUFFER_SIZE;
++	barrier();
++	*(volatile uint32_t *)(uintptr_t)(registers + 8) = *consumer;
++	*consumer = (*consumer + 1) % AN7552_TDMA_COUNT;
++}
++
++#include "station.c.inc"
++#include "native-tx.c.inc"
++#include "txfree.c.inc"
++#include "pn.c.inc"
++#include "rx-security.c.inc"
++#include "rx-parse.h"
++#include "rro.c.inc"
++#include "ppe.c.inc"
++
++void firmware_main(uint32_t core)
++{
++	volatile uint32_t *state =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + core * AN7552_STRIDE);
++	uint32_t heartbeat = 0;
++	uint32_t consumer[2] = { 0 }, reclaim[2] = { 0 };
++	uint32_t direct_consumer[2] = { 0 }, direct_active[2] = { 0 };
++
++	state[1] = 0;
++	state[2] = 0;
++	state[3] = 0;
++	state[4] = 0;
++	*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
++					  AN7552_FW_RUNTIME_ABI + core * 4) =
++		AN7552_FW_ABI_VERSION;
++	barrier();
++	state[0] = AN7552_MAGIC;
++	for (;;) {
++		if (read32(AN7552_NPU_BASE + AN7552_PARK_CONTROL)) {
++			barrier();
++			*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
++							  AN7552_PARK_ACK +
++							  core * 4) =
++				AN7552_PARK_MAGIC;
++			barrier();
++			for (;;)
++				__asm__ volatile("wfi");
++		}
++		state[1] = ++heartbeat;
++		if (core) {
++			native_pn_service();
++			native_ppe_service();
++			if (read32(AN7552_NPU_BASE + AN7552_STATION_CONTROL)) {
++				barrier();
++				*(volatile uint32_t
++					  *)(uintptr_t)(AN7552_NPU_BASE +
++							AN7552_STATION_CONTROL +
++							8) = 1;
++				continue;
++			}
++			*(volatile uint32_t
++				  *)(uintptr_t)(AN7552_NPU_BASE +
++						AN7552_STATION_CONTROL + 8) = 0;
++			native_rro_receive();
++			for (uint32_t band = 0; band < 2; band++) {
++				tdma_receive(state, &consumer[band],
++					     &reclaim[band], band);
++				barrier();
++				*(volatile uint32_t
++					  *)(uintptr_t)(AN7552_NPU_BASE +
++							AN7552_TDMA_CONTROL +
++							4 + band * 4) =
++					consumer[band];
++			}
++			continue;
++		}
++		native_txfree(0);
++		native_txfree(1);
++		if (read32(AN7552_NPU_BASE + AN7552_STATION_CONTROL)) {
++			barrier();
++			*(volatile uint32_t
++				  *)(uintptr_t)(AN7552_NPU_BASE +
++						AN7552_STATION_CONTROL + 4) = 1;
++			continue;
++		}
++		*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
++						  AN7552_STATION_CONTROL + 4) =
++			0;
++		native_transmit(0);
++		native_transmit(1);
++		for (uint32_t band = 0; band < 2; band++)
++			native_forward(&direct_consumer[band],
++				       &direct_active[band], band);
++	}
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/native-tx.c.inc b/package/firmware/an7552-npu-firmware/src/native-tx.c.inc
+new file mode 100644
+index 0000000000..fb8bcc1e08
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/native-tx.c.inc
+@@ -0,0 +1,180 @@
++/* Native mt76 host-ring consumer. Linux retains token completion ownership. */
++static void native_transmit(uint32_t band)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_NATIVE_CONTROL +
++				    band * 64);
++	volatile uint32_t *host, *txwi, *descriptor;
++	uint32_t regs = band ? 0x200d8450 : 0x200d4420;
++	uint32_t producer, next, consumer, count, base, control, token, i, len;
++	uint32_t hardware_base = AN7552_NATIVE_RING_HOST + band * 0x8000;
++
++	if (!q[5]) {
++		q[6] = 0;
++		return;
++	}
++	q[6] = 1;
++	if (q[7])
++		return;
++	consumer = q[3];
++	if (consumer == q[2])
++		return;
++	barrier();
++	count = q[1];
++	base = q[0];
++	if (!count || count > 4096 || consumer >= count || (base & 3) ||
++	    base < 0x80000000 || base > 0xa0000000 - count * 208) {
++		q[7] = 1;
++		return;
++	}
++	producer = q[4];
++	next = (producer + 1) % AN7552_NATIVE_RING_COUNT;
++	if (next == read32(regs + 12))
++		return;
++	host = (void *)(uintptr_t)(((base & 0x3fffffff) | 0x40000000) +
++				   consumer * 208);
++	control = host[0];
++	len = (control >> 1) & 0x1ffff;
++	if (!(control & 1) || len < 76 || len > 192 || host[1] < 0x80000000 ||
++	    host[1] >= 0xa0000000) {
++		q[7] = 2;
++		return;
++	}
++	/* MAC TXP (AddBA) has a different token location from firmware TXP. */
++	token = (host[4 + 7] & (1U << 27)) ? (host[4 + 8] & 0x7fff) :
++					     (host[4 + 8] >> 16);
++	if (token >= AN7552_TXWI_TOKENS) {
++		q[7] = 3;
++		return;
++	}
++	txwi = (void *)(uintptr_t)(AN7552_TXWI_NPU + token * 128);
++	for (i = 0; i < 19; i++)
++		txwi[i] = host[4 + i];
++	len = (txwi[7] & (1U << 27)) ? 64 : 76;
++	descriptor =
++		(void *)(uintptr_t)((hardware_base & 0x3fffffff) | 0x40000000);
++	descriptor += producer * 4;
++	descriptor[0] = AN7552_TXWI_HOST + token * 128;
++	descriptor[2] = host[1];
++	descriptor[3] = 0;
++	barrier();
++	if (!(txwi[8] & 1) && (txwi[9] >> 24) == 1 &&
++	    ((control >> 18) & 0x1fff) >= 14) {
++		volatile uint8_t *packet =
++			(void *)(uintptr_t)((host[1] & 0x3fffffff) |
++					    0x40000000);
++		if (!(packet[0] & 1)) {
++			q[9] = txwi[9];
++			q[10] = packet[0] | ((uint32_t)packet[1] << 8) |
++				((uint32_t)packet[2] << 16) |
++				((uint32_t)packet[3] << 24);
++			q[11] = packet[4] | ((uint32_t)packet[5] << 8);
++			q[13] = txwi[8] & 0xffff;
++			station_learn(band, txwi[9], txwi[8] & 0xffff, packet,
++				      (control >> 18) & 0x1fff);
++		}
++	}
++	descriptor[1] = (len << 16) | (1U << 14) | 72;
++	barrier();
++	*(volatile uint32_t *)(uintptr_t)(regs + 8) = next;
++	q[4] = next;
++	barrier();
++	q[3] = (consumer + 1) % count;
++	q[8]++;
++}
++
++/* Bounded batches share one hardware consumer read and one doorbell write. */
++static void native_forward(uint32_t *consumer, uint32_t *active, uint32_t band)
++{
++	volatile uint32_t *forward =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_FORWARD_CONTROL);
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_NATIVE_CONTROL +
++				    band * 64);
++	uint32_t registers = band ? 0x200d8450 : 0x200d4420;
++	uint32_t hardware = AN7552_NATIVE_RING_HOST + band * 0x8000;
++	uint32_t producer, hardware_consumer, submitted = 0;
++
++	if (!forward[0] || !read32(AN7552_NPU_BASE + AN7552_TDMA_CONTROL) ||
++	    (forward[1] != 2 && forward[1] != band)) {
++		*active = 0;
++		forward[14] &= ~(1U << band);
++		return;
++	}
++	if (!*active) {
++		*consumer = forward[1] == 2 ? forward[6 + band] : forward[6];
++		*active = 1;
++		forward[14] |= 1U << band;
++	}
++	if (!q[5] || q[7])
++		return;
++	producer = q[4];
++	hardware_consumer = read32(registers + 12);
++	for (uint32_t budget = 0; budget < 32; budget++) {
++		uint32_t token = band * AN7552_TDMA_COUNT + *consumer;
++		volatile uint32_t *work =
++			(void *)(uintptr_t)(AN7552_FORWARD_WORK_NPU +
++					    token * 16);
++		volatile uint32_t *station, *txwi, *descriptor;
++		volatile uint8_t *payload;
++		uint32_t wcid, next, packet;
++
++		if (work[0] != 1)
++			break;
++		barrier();
++		wcid = (work[2] >> 14) & 0x7ff;
++		if (!work[1] || work[1] > AN7552_TDMA_BUFFER_SIZE ||
++		    (forward[1] != 2 && wcid != forward[3]) ||
++		    ((work[2] >> 25) & 1) != band) {
++			forward[11]++;
++			goto drop;
++		}
++		station = (void *)(uintptr_t)(AN7552_STATION_NPU + wcid * 32);
++		payload = (void *)(uintptr_t)(AN7552_TDMA_BUFFER_NPU +
++					      token * AN7552_TDMA_BUFFER_SIZE);
++		if (work[1] < 14 || !station[0] ||
++		    station[1] != (band | (work[3] << 8)) ||
++		    (station[4] != 0x80 && station[4] != 0x88) ||
++		    station[2] != packet_mac_low(payload) ||
++		    station[3] != packet_mac_high(payload))
++			goto drop;
++		next = (producer + 1) % AN7552_NATIVE_RING_COUNT;
++		if (next == hardware_consumer)
++			break;
++		packet = AN7552_TDMA_BUFFER_HOST +
++			 token * AN7552_TDMA_BUFFER_SIZE;
++		txwi = (void *)(uintptr_t)(AN7552_TXWI_NPU + token * 128);
++		for (uint32_t i = 0; i < 19; i++)
++			txwi[i] = 0;
++		txwi[8] = (token << 16) | station[4];
++		txwi[9] = work[3] | (wcid << 8) | (1U << 24);
++		txwi[10] = packet;
++		txwi[16] = work[1];
++		descriptor = (void *)(uintptr_t)(((hardware & 0x3fffffff) |
++						  0x40000000) +
++						 producer * 16);
++		descriptor[0] = AN7552_TXWI_HOST + token * 128;
++		descriptor[2] = packet;
++		descriptor[3] = 0;
++		barrier();
++		descriptor[1] = (76U << 16) | (1U << 14) | 72;
++		work[0] = 2;
++		producer = next;
++		q[12]++;
++		forward[10]++;
++		submitted++;
++		*consumer = (*consumer + 1) % AN7552_TDMA_COUNT;
++		continue;
++drop:
++		work[0] = 3;
++		forward[12]++;
++		*consumer = (*consumer + 1) % AN7552_TDMA_COUNT;
++	}
++	if (submitted) {
++		barrier();
++		*(volatile uint32_t *)(uintptr_t)(registers + 8) = producer;
++		q[4] = producer;
++	}
++	forward[15] = (forward[15] & ~(0xffffU << (band * 16))) |
++		      (*consumer << (band * 16));
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/pn.c.inc b/package/firmware/an7552-npu-firmware/src/pn.c.inc
+new file mode 100644
+index 0000000000..ca96609741
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/pn.c.inc
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: MIT */
++#define PN_TABLE_HOST 0x84110000U
++#define PN_STAGING_HOST 0x841a0000U
++#define PN_CONTROL 0x700U
++static volatile uint32_t *pn_entry(uint32_t wcid)
++{
++	return (void *)(uintptr_t)(0x44110000 + wcid * 256);
++}
++/* Core 1 alone updates counters; both hardware and Linux use this operation. */
++static uint32_t pn_compare(uint32_t wcid, uint32_t tid, uint32_t low,
++			   uint32_t high)
++{
++	volatile uint32_t *entry;
++	uint32_t old_low, old_high;
++	if (wcid >= AN7552_STATION_COUNT || tid > 16 || high > 65535)
++		return 3;
++	entry = pn_entry(wcid);
++	if (!entry[0])
++		return 2;
++	old_low = entry[4 + tid * 2];
++	old_high = entry[5 + tid * 2];
++	if (high < old_high || (high == old_high && low <= old_low))
++		return 0;
++	entry[4 + tid * 2] = low;
++	entry[5 + tid * 2] = high;
++	entry[40 + tid] = 0;
++	return 1;
++}
++static void native_pn_service(void)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + PN_CONTROL);
++	volatile uint32_t *entry, *initial = (void *)(uintptr_t)0x441a0000;
++	uint32_t request = q[0], result = 3;
++	if (!request || request == q[8] || q[9])
++		return;
++	barrier();
++	if (q[1] == 1)
++		result = pn_compare(q[2], q[3], q[4], q[5]);
++	else if (q[1] == 2 && q[2] < AN7552_STATION_COUNT) {
++		entry = pn_entry(q[2]);
++		entry[0] = 0;
++		for (uint32_t i = 0; i < 34; i++)
++			entry[4 + i] = initial[i];
++		for (uint32_t i = 0; i < 17; i++)
++			entry[40 + i] = 0;
++		entry[1]++;
++		barrier();
++		entry[0] = q[6];
++		result = 1;
++	} else if (q[1] == 3 && q[2] < AN7552_STATION_COUNT) {
++		entry = pn_entry(q[2]);
++		if (entry[0] == (1 | (q[6] << 8))) {
++			for (uint32_t i = 0; i < 34; i++)
++				initial[i] = entry[4 + i];
++			/* Keep the snapshot current until the host reinstalls the key. */
++			entry[0] = 0;
++			result = 1;
++		} else {
++			result = 2;
++		}
++	}
++	q[10]++;
++	q[11] += (result == 1);
++	q[12] += (result == 0);
++	q[13] += (result > 1);
++	q[7] = result;
++	barrier();
++	q[8] = request;
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/ppe.c.inc b/package/firmware/an7552-npu-firmware/src/ppe.c.inc
+new file mode 100644
+index 0000000000..6bb6df0fd7
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/ppe.c.inc
+@@ -0,0 +1,114 @@
++/* SPDX-License-Identifier: MIT */
++static int native_ppe_submit(uint32_t token, uint32_t address, uint32_t length)
++{
++	volatile uint32_t *q = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
++	uint32_t producer = q[10], next = (producer + 1) % 64;
++	volatile uint32_t *descriptor = rx_words(0x842f0000 + producer * 32);
++	if (q[0] != 2 || q[3] || next == read32(0x1fb5080c) ||
++	    !(descriptor[1] & 0x80000000))
++		return 0;
++	descriptor[2] = address;
++	descriptor[4] = 0x80000000 | (token << 14);
++	descriptor[5] = 0x7f4087ff;
++	barrier();
++	descriptor[1] = length;
++	barrier();
++	*(volatile uint32_t *)(uintptr_t)0x1fb50808 = next;
++	q[10] = next;
++	q[1]++;
++	q[12]++;
++	return 1;
++}
++static void native_ppe_receive(void)
++{
++	volatile uint32_t *q = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
++	uint32_t status, metadata, token;
++	for (uint32_t budget = 0; budget < 32; budget++) {
++		if (!(read32(0x1fb50fe4) & 65535))
++			return;
++		status = read32(0x1fb50fe0);
++		if (!(status & 0x80000000))
++			return;
++		metadata = read32(0x1fb50fdc);
++		token = status & 65535;
++		q[7] = status;
++		q[8] = metadata;
++		if (token >= AN7552_RX_BUFFER_COUNT ||
++		    (rx_words(AN7552_RX_STATE_HOST)[token] & 255) != 2 ||
++		    !q[12]) {
++			q[3] = 4;
++			return;
++		}
++		if (q[0] == 3 || (status & 0x40000000)) {
++			native_rx_release(token);
++			q[14]++;
++		} else {
++			if (!native_rx_deliver(token, (metadata & 0x1fffff) |
++							      (1U << 29)))
++				return;
++			q[15]++;
++		}
++		*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0x80000000;
++		q[2]++;
++		q[9]++;
++		q[12]--;
++	}
++}
++static void native_ppe_service(void)
++{
++	volatile uint32_t *q = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
++	volatile uint32_t *descriptor;
++	uint32_t producer, status;
++	if (!q[0]) {
++		q[13] = 0;
++		return;
++	}
++	q[13] = 1;
++	if (q[0] >= 2) {
++		if (!q[3])
++			native_ppe_receive();
++		return;
++	}
++	if (q[3] || q[1] == q[2])
++		return;
++	if (q[12]) {
++		if (!(read32(0x1fb50fe4) & 65535))
++			return;
++		status = read32(0x1fb50fe0);
++		if (!(status & 0x80000000))
++			return;
++		q[7] = status;
++		q[8] = read32(0x1fb50fdc);
++		q[9]++;
++		if ((status & 65535) != q[6])
++			q[3] = 3;
++		*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0x80000000;
++		barrier();
++		q[12] = 0;
++		q[2] = q[1];
++		return;
++	}
++	if (q[4] != 0x842f8000 || q[5] < 14 || q[5] > 2048 || q[6] > 65535) {
++		q[3] = 1;
++		return;
++	}
++	producer = q[10];
++	if (producer >= 64) {
++		q[3] = 2;
++		return;
++	}
++	q[11] = read32(0x1fb5080c);
++	descriptor = (void *)(uintptr_t)(0x442f0000 + producer * 32);
++	if (!(descriptor[1] & 0x80000000))
++		return;
++	descriptor[2] = q[4];
++	descriptor[4] = 0x80000000 | (q[6] << 14);
++	descriptor[5] = 0x7f4087ff;
++	barrier();
++	descriptor[1] = q[5];
++	barrier();
++	producer = (producer + 1) % 64;
++	*(volatile uint32_t *)(uintptr_t)0x1fb50808 = producer;
++	q[10] = producer;
++	q[12] = 1;
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/protocol.h b/package/firmware/an7552-npu-firmware/src/protocol.h
+new file mode 100644
+index 0000000000..dda61b7622
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/protocol.h
+@@ -0,0 +1,53 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef AN7552_PROTOCOL_H
++#define AN7552_PROTOCOL_H
++
++#define AN7552_MAGIC 0x7552d001U
++#define AN7552_HOST_BASE 0x1e903000U
++#define AN7552_NPU_BASE 0x3e903000U
++#define AN7552_STRIDE 64U
++#define AN7552_CORES 2U
++
++/* Host-reserved shared memory and packet buffers. */
++#define AN7552_TDMA_CONTROL 0x180U
++#define AN7552_STATION_HOST 0x842a0000U
++#define AN7552_STATION_NPU 0x442a0000U
++#define AN7552_STATION_COUNT 2048U
++#define AN7552_STATION_CONTROL 0x380U
++#define AN7552_TXFREE_RING_HOST 0x842b0000U
++#define AN7552_TXFREE_BUFFER_HOST 0x84c00000U
++#define AN7552_TXFREE_COUNT 512U
++#define AN7552_RX_DATA_RING_HOST 0x842c0000U
++#define AN7552_RX_COMPLETE_HOST 0x842d0000U
++#define AN7552_RX_EMI_HOST 0x842d8000U
++#define AN7552_RX_FREE_HOST 0x842e0000U
++#define AN7552_RX_STATE_HOST 0x842e6000U
++#define AN7552_RX_BUFFER_HOST 0x84e00000U
++#define AN7552_RX_BUFFER_COUNT 6144U
++#define AN7552_RX_RING_COUNT 1536U
++#define AN7552_RX_TOKEN_BASE 32768U
++#define AN7552_RX_DATA_CONTROL 0x600U
++#define AN7552_RRO_CONTROL 0x500U
++#define AN7552_TXFREE_CONTROL 0x400U
++#define AN7552_FORWARD_CONTROL 0x300U
++#define AN7552_FORWARD_WORK_HOST 0x84280000U
++#define AN7552_FORWARD_WORK_NPU 0x44280000U
++#define AN7552_NATIVE_CONTROL 0x200U
++#define AN7552_NATIVE_RING_HOST 0x84240000U
++#define AN7552_NATIVE_RING_COUNT 2048U
++#define AN7552_TXWI_HOST 0x84a00000U
++#define AN7552_TXWI_NPU 0x44a00000U
++#define AN7552_TXWI_TOKENS 16384U
++#define AN7552_PARK_CONTROL 0x1e0U
++#define AN7552_PARK_ACK 0x1e4U
++#define AN7552_PARK_MAGIC 0x7552a11dU
++#define AN7552_TDMA_RING_HOST 0x84400000U
++#define AN7552_TDMA_RING_NPU 0x44400000U
++#define AN7552_TDMA_BUFFER_HOST 0x84410000U
++#define AN7552_TDMA_BUFFER_NPU 0x44410000U
++#define AN7552_TDMA_COUNT 1024U
++#define AN7552_TDMA_BANDS 2U
++#define AN7552_DIRECT_TOKENS (AN7552_TDMA_COUNT * AN7552_TDMA_BANDS)
++#define AN7552_TDMA_BUFFER_SIZE 2048U
++
++#endif
+diff --git a/package/firmware/an7552-npu-firmware/src/rro.c.inc b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+new file mode 100644
+index 0000000000..0f2c6d22cf
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+@@ -0,0 +1,233 @@
++/* SPDX-License-Identifier: MIT */
++static volatile uint32_t *rx_words(uint32_t host)
++{
++	return (void *)(uintptr_t)((host & 0x3fffffff) | 0x40000000);
++}
++
++static void native_rx_refill(uint32_t band)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
++	volatile uint32_t *data =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL +
++				    band * 64);
++	volatile uint32_t *free_ids = rx_words(AN7552_RX_FREE_HOST);
++	volatile uint32_t *states = rx_words(AN7552_RX_STATE_HOST);
++	uint32_t producer = data[6], consumer = read32(data[4] + 12);
++
++	data[8] = consumer;
++	if (consumer >= AN7552_RX_RING_COUNT) {
++		q[6] = 1;
++		return;
++	}
++	for (uint32_t budget = 0; budget < 32; budget++) {
++		volatile uint32_t *descriptor;
++		uint32_t token, next = (producer + 1) % AN7552_RX_RING_COUNT;
++
++		if (next == consumer || !q[22])
++			break;
++		token = free_ids[q[20]];
++		if (token >= AN7552_RX_BUFFER_COUNT || states[token]) {
++			q[6] = 2;
++			return;
++		}
++		q[20] = (q[20] + 1) % AN7552_RX_BUFFER_COUNT;
++		q[22]--;
++		states[token] = 1 | (band << 8);
++		descriptor = rx_words(AN7552_RX_DATA_RING_HOST + band * 0x8000 +
++				      producer * 16);
++		descriptor[0] = AN7552_RX_BUFFER_HOST + token * 2048;
++		descriptor[2] = (AN7552_RX_TOKEN_BASE + token) << 16;
++		descriptor[1] = (data[11] << 16) | (1U << 8);
++		barrier();
++		descriptor[3] = data[9] << 28;
++		if (!next)
++			data[9] = (data[9] + 1) & 15;
++		barrier();
++		*(volatile uint32_t *)(uintptr_t)(data[4] + 8) = producer;
++		producer = next;
++	}
++	data[6] = producer;
++}
++
++static int native_ppe_submit(uint32_t token, uint32_t address, uint32_t length);
++static volatile uint32_t *rx_metadata(uint32_t token)
++{
++	return rx_words(0x841b0000 + token * 32);
++}
++static void native_rx_release(uint32_t token)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
++	volatile uint32_t *states = rx_words(AN7552_RX_STATE_HOST),
++			  *free_ids = rx_words(AN7552_RX_FREE_HOST);
++	if (token >= AN7552_RX_BUFFER_COUNT || !states[token] ||
++	    q[22] >= AN7552_RX_BUFFER_COUNT) {
++		q[6] = 5;
++		return;
++	}
++	states[token] = 0;
++	free_ids[q[21]] = token;
++	q[21] = (q[21] + 1) % AN7552_RX_BUFFER_COUNT;
++	q[22]++;
++}
++static int native_rx_deliver(uint32_t token, uint32_t ppe_info)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
++	volatile uint32_t *saved = rx_metadata(token), *data, *host,
++			  *completion, *sidecar;
++	volatile uint8_t *packet = (void *)rx_words(saved[0]), *destination;
++	uint32_t band = (rx_words(AN7552_RX_STATE_HOST)[token] >> 8) & 1;
++	uint32_t length = (saved[1] >> 16) & 16383, producer = q[2], host_index,
++		 info, copied = 0;
++	data = (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL +
++				   band * 64);
++	host_index = data[2];
++	if (producer == (*rx_words(q[18]) & 65535) || host_index == data[5])
++		return 0;
++	host = rx_words(data[0] + host_index * 16);
++	info = host[1];
++	if ((info & (1U << 31)) || ((info >> 16) & 16383) < length ||
++	    host[0] < 0x80000000 || host[0] > 0xa0000000 - length) {
++		q[6] = 4;
++		return 0;
++	}
++	destination = (void *)rx_words(host[0]);
++	sidecar = rx_words(0x842f9000 + producer * 16);
++	sidecar[0] = saved[4];
++	sidecar[1] = saved[5];
++	sidecar[2] = ppe_info;
++	if (!(((uintptr_t)packet | (uintptr_t)destination) & 3))
++		for (; copied + 4 <= length; copied += 4)
++			*(volatile uint32_t *)(destination + copied) =
++				*(volatile uint32_t *)(packet + copied);
++	for (; copied < length; copied++)
++		destination[copied] = packet[copied];
++	completion = rx_words(q[0] + producer * 16);
++	completion[0] = host[0];
++	completion[1] = saved[1];
++	completion[2] = (saved[2] & 65535) | (host[2] & 0xffff0000);
++	barrier();
++	host[1] = (info & 65535) | (length << 16) | (1U << 31) | (1U << 30);
++	data[2] = (host_index + 1) % data[1];
++	data[7]++;
++	barrier();
++	completion[3] = (saved[3] & 0x0fffffff) | (q[3] << 28);
++	producer++;
++	if (producer == q[1]) {
++		producer = 0;
++		q[3] = (q[3] + 1) & 15;
++	}
++	barrier();
++	q[2] = producer;
++	*(volatile uint32_t *)(uintptr_t)0x1ec0d1a8 = producer;
++	native_rx_release(token);
++	return 1;
++}
++static void native_rro_receive(void)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
++	volatile uint32_t *states = rx_words(AN7552_RX_STATE_HOST), *descriptor,
++			  *saved, *station;
++	volatile uint8_t *packet;
++	struct rx_metadata parsed;
++	uint32_t index, length, address, token, reason, cookie = 0, security,
++							mode, band;
++	if (!q[4]) {
++		q[5] = 0;
++		return;
++	}
++	q[5] = 1;
++	if (q[6])
++		return;
++	native_rx_refill(0);
++	native_rx_refill(1);
++	index = q[16];
++	descriptor = rx_words(AN7552_RX_COMPLETE_HOST + index * 16);
++	if ((descriptor[3] >> 28) != q[17])
++		return;
++	barrier();
++	length = (descriptor[1] >> 16) & 16383;
++	address = descriptor[0];
++	token = (descriptor[2] >> 16) - AN7552_RX_TOKEN_BASE;
++	reason = (descriptor[2] >> 12) & 15;
++	q[8] = length;
++	q[9] = reason;
++	q[15] = token;
++	if (token >= AN7552_RX_BUFFER_COUNT || (states[token] & 255) != 1 ||
++	    length > 2048 || address != AN7552_RX_BUFFER_HOST + token * 2048) {
++		q[6] = 3;
++		return;
++	}
++	packet = (void *)rx_words(address);
++	saved = rx_metadata(token);
++	band = (states[token] >> 8) & 1;
++	if (!(states[token] & 0x10000)) {
++		for (uint32_t i = 0; i < 4; i++)
++			saved[i] = descriptor[i];
++		security = (reason == 1 || reason == 2) ?
++				   0 :
++				   native_rx_security(packet, length, &cookie);
++		saved[4] = security;
++		saved[5] = cookie;
++		saved[6] = 0;
++		saved[7] = 0;
++		q[23] += ((security & 15) == 1);
++		q[24] += ((security & 15) == 2);
++		if (length >= 20)
++			for (uint32_t i = 0; i < 5; i++)
++				q[10 + i] = packet_word(packet + i * 4);
++		mode = read32(AN7552_NPU_BASE + 0x6c0);
++		uint32_t parsed_result =
++			rx_parse(packet, length, reason, &parsed);
++		if ((security & 15) == 1) {
++			q[25] = parsed_result;
++			q[29] = packet_word(packet + 32);
++			(*(volatile uint32_t *)(uintptr_t)(AN7552_NPU_BASE +
++							   0x780 +
++							   parsed_result *
++								   4))++;
++		}
++		if (mode == 2 && (security & 15) == 1 &&
++		    parsed_result == RX_PARSE_OK &&
++		    parsed.wcid == (security >> 4) && parsed.band < 2) {
++			q[26]++;
++			station = (void *)(uintptr_t)(AN7552_STATION_NPU +
++						      parsed.wcid * 32);
++			q[31] = station[1] ^ (parsed.band | (parsed.bss << 8));
++			volatile uint8_t *source = packet + parsed.offset + 6;
++			if (station[0] && (station[1] & 255) == parsed.band &&
++			    station[2] == packet_mac_low(source) &&
++			    station[3] == packet_mac_high(source)) {
++				saved[6] = parsed.offset;
++				saved[7] = parsed.length;
++			} else
++				q[27]++;
++		}
++		states[token] |= 0x10000;
++	}
++	if (saved[7]) {
++		uint32_t wcid = saved[4] >> 4;
++		station = (void *)(uintptr_t)(AN7552_STATION_NPU + wcid * 32);
++		if (!station[0] || !pn_entry(wcid)[0] ||
++		    pn_entry(wcid)[1] != saved[5])
++			saved[7] = 0;
++	}
++	if (saved[7]) {
++		if (!native_ppe_submit(token, address + saved[6], saved[7]))
++			return;
++		states[token] = 2 | (band << 8);
++	} else if (!native_rx_deliver(token, 0))
++		return;
++	barrier();
++	*rx_words(AN7552_RX_EMI_HOST) = index;
++	index++;
++	if (index == AN7552_RX_RING_COUNT) {
++		index = 0;
++		q[17] = (q[17] + 1) & 15;
++	}
++	q[16] = index;
++	q[7]++;
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-parse.h b/package/firmware/an7552-npu-firmware/src/rx-parse.h
+new file mode 100644
+index 0000000000..e502ea65d2
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/rx-parse.h
+@@ -0,0 +1,116 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef AN7552_RX_PARSE_H
++#define AN7552_RX_PARSE_H
++#include <stdint.h>
++struct rx_metadata {
++	uint32_t wcid, band, bss, key, tid, pn_low, pn_high;
++	uint32_t offset, length, sequence;
++};
++enum rx_parse_result {
++	RX_PARSE_OK,
++	RX_PARSE_SHORT,
++	RX_PARSE_TYPE,
++	RX_PARSE_SECURITY,
++	RX_PARSE_FRAGMENT,
++	RX_PARSE_AGGREGATE,
++	RX_PARSE_PROTOCOL
++};
++static uint32_t rx_get32(const volatile uint8_t *p)
++{
++	if (!((uintptr_t)p & 3))
++		return *(const volatile uint32_t *)p;
++	return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
++	       (uint32_t)p[3] << 24;
++}
++/* Conservative fast-path classifier. All other frames retain the Linux path. */
++static enum rx_parse_result rx_parse(const volatile uint8_t *packet,
++				     uint32_t length, uint32_t reason,
++				     struct rx_metadata *out)
++{
++	uint32_t d0, d1, d2, d3, offset, fc, sequence, qos, protocol;
++	if (length < 32)
++		return RX_PARSE_SHORT;
++	d0 = rx_get32(packet);
++	d1 = rx_get32(packet + 4);
++	d2 = rx_get32(packet + 8);
++	d3 = rx_get32(packet + 12);
++	if ((d0 & 65535) != length)
++		return RX_PARSE_SHORT;
++	if ((d0 >> 27) != 2 || reason == 1 || reason == 2 || !(d2 & (1U << 7)))
++		return RX_PARSE_TYPE;
++	if (!(d1 & (1U << 31)) || (d1 & (15U << 23)) ||
++	    ((d2 >> 16) & 31) != 4 ||
++	    (d2 & ((1U << 23) | (1U << 24) | (1U << 25))) ||
++	    (d3 & (1U << 24)) || ((d3 >> 16) & 3) != 1)
++		return RX_PARSE_SECURITY;
++	if ((d1 & ((1U << 16) | (1U << 19))) != ((1U << 16) | (1U << 19)))
++		return RX_PARSE_SECURITY;
++	if (length < 64)
++		return RX_PARSE_SHORT;
++	fc = rx_get32(packet + 32) & 65535;
++	sequence = rx_get32(packet + 40);
++	qos = sequence >> 16;
++	sequence &= 65535;
++	if (((fc & 0xfc) != 0x08 && (fc & 0xfc) != 0x88) ||
++	    (fc & 0x430c) != 0x4108 || (fc & 0x0400) || (sequence & 15) ||
++	    (d2 & (1U << 27)))
++		return RX_PARSE_FRAGMENT;
++	offset = 64;
++	if (d1 & (1U << 17))
++		offset += 16;
++	if (d1 & (1U << 18)) {
++		offset += 16;
++		if (d1 & (1U << 20))
++			offset += 96;
++	} else if (d1 & (1U << 20))
++		return RX_PARSE_TYPE;
++	offset += 2 * ((d2 >> 13) & 7);
++	if (offset > length || length - offset < 14)
++		return RX_PARSE_SHORT;
++	protocol = ((uint32_t)packet[offset + 12] << 8) | packet[offset + 13];
++	if ((packet[offset] & 1) || (protocol != 0x0800 && protocol != 0x86dd))
++		return RX_PARSE_PROTOCOL;
++	/* Extension headers and IP fragments retain the Linux path. */
++	uint32_t ip = offset + 14, ip_size, l4, transport;
++	if (protocol == 0x0800) {
++		if (length - ip < 20 || (packet[ip] >> 4) != 4)
++			return RX_PARSE_PROTOCOL;
++		ip_size = (packet[ip] & 15) * 4;
++		uint32_t total = ((uint32_t)packet[ip + 2] << 8) |
++				 packet[ip + 3];
++		if (ip_size < 20 || total < ip_size || total > length - ip ||
++		    (((uint32_t)packet[ip + 6] << 8) | packet[ip + 7]) & 0x3fff)
++			return RX_PARSE_PROTOCOL;
++		transport = packet[ip + 9];
++		l4 = total - ip_size;
++	} else {
++		if (length - ip < 40 || (packet[ip] >> 4) != 6)
++			return RX_PARSE_PROTOCOL;
++		ip_size = 40;
++		l4 = ((uint32_t)packet[ip + 4] << 8) | packet[ip + 5];
++		if (l4 > length - ip - 40)
++			return RX_PARSE_PROTOCOL;
++		transport = packet[ip + 6];
++	}
++	if (transport == 6) {
++		if (l4 < 20 || (packet[ip + ip_size + 12] >> 4) < 5 ||
++		    (packet[ip + ip_size + 12] >> 4) * 4 > l4)
++			return RX_PARSE_PROTOCOL;
++	} else if (transport == 17) {
++		if (l4 < 8)
++			return RX_PARSE_PROTOCOL;
++	} else
++		return RX_PARSE_PROTOCOL;
++	out->wcid = d1 & 4095;
++	out->band = (d1 >> 27) & 3;
++	out->bss = d2 & 63;
++	out->key = (d1 >> 21) & 3;
++	out->tid = (fc & 0x80) ? (qos & 15) : 0;
++	out->pn_low = rx_get32(packet + 48);
++	out->pn_high = packet[52] | (uint32_t)packet[53] << 8;
++	out->offset = offset;
++	out->length = length - offset;
++	out->sequence = sequence >> 4;
++	return RX_PARSE_OK;
++}
++#endif
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+new file mode 100644
+index 0000000000..1147a30a81
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+@@ -0,0 +1,79 @@
++/* SPDX-License-Identifier: MIT */
++/* Mirror the driver's replay domain before separating fast and slow delivery. */
++static uint32_t native_rx_security(volatile uint8_t *packet, uint32_t length,
++				   uint32_t *cookie)
++{
++	uint32_t d0, d1, d2, d4, offset = 32, fc = 0, seq = 0, tid = 0, wcid,
++				 low, high, result, aggregate;
++	volatile uint32_t *entry;
++	if (length < 32)
++		return 0;
++	d0 = packet_word(packet);
++	d1 = packet_word(packet + 4);
++	d2 = packet_word(packet + 8);
++	d4 = packet_word(packet + 16);
++	if ((d0 >> 27) != 2 || ((d2 >> 16) & 31) != 4 ||
++	    (d1 & ((1U << 23) | (1U << 24) | (1U << 25))) || !(d1 & (1U << 16)))
++		return 0;
++	wcid = d1 & 4095;
++	if (wcid >= AN7552_STATION_COUNT)
++		return 0;
++	entry = pn_entry(wcid);
++	if (!entry[0] || read32(AN7552_NPU_BASE + PN_CONTROL + 36))
++		return 0;
++	*cookie = entry[1];
++	if (((d1 >> 21) & 3) != ((entry[0] >> 8) & 3))
++		return (wcid << 4) | 2;
++	if (d1 & (1U << 19)) {
++		if (length < 48)
++			return 0;
++		fc = packet_word(packet + 32) & 65535;
++		seq = packet_word(packet + 40);
++		tid = (seq >> 16) & 15;
++		seq &= 65535;
++		offset += 16;
++	}
++	if (length < offset + 16)
++		return 0;
++	/* Later 802.11 fragments remain under mac80211's fragment replay checks. */
++	if (!(d2 & (1U << 7)) && (d2 & (1U << 27)) && (seq & 15))
++		return 0;
++	if (!(d2 & (1U << 7)) && !(fc & 0x0c) && !(fc & 0x100))
++		tid = 16;
++	low = packet_word(packet + offset);
++	high = packet[offset + 4] | (uint32_t)packet[offset + 5] << 8;
++	aggregate = d4 & 3;
++	if (aggregate == 3 && (d2 & (1U << 7))) {
++		uint32_t ethernet = offset + 16;
++		if (d1 & (1U << 17))
++			ethernet += 16;
++		if (d1 & (1U << 18)) {
++			ethernet += 16;
++			if (d1 & (1U << 20))
++				ethernet += 96;
++		}
++		ethernet += 2 * ((d2 >> 13) & 7);
++		if (ethernet > length || length - ethernet < 14 ||
++		    (packet[ethernet] == 0xaa && packet[ethernet + 1] == 0xaa &&
++		     packet[ethernet + 2] == 3 && !packet[ethernet + 3] &&
++		     !packet[ethernet + 4] && !packet[ethernet + 5])) {
++			entry[40 + tid] = 0;
++			return (wcid << 4) | 2;
++		}
++	}
++	if (aggregate && aggregate != 3) {
++		result = (entry[40 + tid] == (0x10000 | (seq >> 4)) &&
++			  entry[4 + tid * 2] == low &&
++			  entry[5 + tid * 2] == high) ?
++				 1 :
++				 0;
++		if (aggregate == 1)
++			entry[40 + tid] = 0;
++	} else {
++		result = pn_compare(wcid, tid, low, high);
++		if (aggregate == 3 && result == 1)
++			entry[40 + tid] = 0x10000 | (seq >> 4);
++	}
++	*cookie = entry[1];
++	return (wcid << 4) | (result == 1 ? 1 : 2);
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/start.S b/package/firmware/an7552-npu-firmware/src/start.S
+new file mode 100644
+index 0000000000..d0fb731b32
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/start.S
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: MIT */
++#include "firmware-abi.h"
++	.section .fw_header, "a", @progbits
++	.long AN7552_FW_MAGIC
++	.long AN7552_FW_FORMAT_VERSION
++	.long AN7552_FW_ABI_VERSION
++	.long AN7552_FW_HEADER_SIZE
++	.long __image_size
++	.long __entry_offset
++	.long AN7552_FW_CORES
++	.long 0
++	.section .init, "ax", @progbits
++	.globl _start
++	.option norelax
++_start:
++	csrwi mie, 0
++	csrci mstatus, 8
++	fence.i
++	fence iorw, iorw
++	csrr a0, mhartid
++	li t0, 2
++	bgeu a0, t0, .Lpark
++	la sp, __stack_base
++	addi t0, a0, 1
++	slli t0, t0, 13
++	add sp, sp, t0
++	la t0, trap_entry
++	csrw mtvec, t0
++	call firmware_main
++.Lpark:
++	wfi
++	j .Lpark
++
++	.balign 4
++trap_entry:
++	/* Report the trap without relying on the stack or C runtime. */
++	csrr t0, mhartid
++	slli t0, t0, 6
++	li t1, 0x3e903000
++	add t0, t0, t1
++	csrr t1, mcause
++	sw t1, 8(t0)
++	csrr t1, mepc
++	sw t1, 12(t0)
++	csrr t1, mtval
++	sw t1, 16(t0)
++	li t1, 0xdead7552
++	fence iorw, iorw
++	sw t1, 0(t0)
++	j .Lpark
+diff --git a/package/firmware/an7552-npu-firmware/src/station.c.inc b/package/firmware/an7552-npu-firmware/src/station.c.inc
+new file mode 100644
+index 0000000000..4a921c4308
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/station.c.inc
+@@ -0,0 +1,46 @@
++/* Source-NPU station identity validation; never learn authorization from data. */
++static uint32_t packet_mac_low(volatile uint8_t *packet)
++{
++	if (!((uintptr_t)packet & 3))
++		return *(const volatile uint32_t *)packet;
++	return packet[0] | ((uint32_t)packet[1] << 8) |
++	       ((uint32_t)packet[2] << 16) | ((uint32_t)packet[3] << 24);
++}
++
++static uint32_t packet_mac_high(volatile uint8_t *packet)
++{
++	return packet[4] | ((uint32_t)packet[5] << 8);
++}
++
++static int station_data_frame(volatile uint8_t *packet, uint32_t length)
++{
++	uint32_t offset = 12, protocol;
++
++	/* A tagged EAPOL frame must never teach us plaintext data policy. */
++	for (uint32_t tags = 0; tags <= 2; tags++) {
++		if (length < offset + 2)
++			return 0;
++		protocol = ((uint32_t)packet[offset] << 8) | packet[offset + 1];
++		if (protocol != 0x8100 && protocol != 0x88a8)
++			return protocol >= 0x0600 && protocol != 0x888e;
++		offset += 4;
++	}
++	return 0;
++}
++
++static void station_learn(uint32_t band, uint32_t metadata, uint32_t flags,
++			  volatile uint8_t *packet, uint32_t length)
++{
++	uint32_t wcid = (metadata >> 8) & 0xffff;
++	volatile uint32_t *entry;
++
++	if (wcid >= AN7552_STATION_COUNT || (flags != 0x80 && flags != 0x88))
++		return;
++	if (!station_data_frame(packet, length))
++		return;
++	entry = (void *)(uintptr_t)(AN7552_STATION_NPU + wcid * 32);
++	if (entry[0] && entry[1] == (band | ((metadata & 255) << 8)) &&
++	    entry[2] == packet_mac_low(packet) &&
++	    entry[3] == packet_mac_high(packet))
++		entry[4] = flags;
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/pn.c b/package/firmware/an7552-npu-firmware/src/tests/pn.c
+new file mode 100644
+index 0000000000..085df878c8
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/tests/pn.c
+@@ -0,0 +1,159 @@
++/* SPDX-License-Identifier: MIT */
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <sys/mman.h>
++#include "../protocol.h"
++static void barrier(void)
++{
++	__sync_synchronize();
++}
++#include "../pn.c.inc"
++static uint32_t read32(uint32_t a)
++{
++	return *(volatile uint32_t *)(uintptr_t)a;
++}
++static uint32_t packet_word(volatile uint8_t *p)
++{
++	return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
++	       (uint32_t)p[3] << 24;
++}
++#include "../rx-security.c.inc"
++static void put32(uint8_t *p, uint32_t n)
++{
++	p[0] = n;
++	p[1] = n >> 8;
++	p[2] = n >> 16;
++	p[3] = n >> 24;
++}
++int main(void)
++{
++	volatile uint32_t *q, *entry;
++	assert(mmap((void *)0x44110000, 0xa0000, PROT_READ | PROT_WRITE,
++		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1,
++		    0) == (void *)0x44110000);
++	assert(mmap((void *)(uintptr_t)AN7552_NPU_BASE, 4096,
++		    PROT_READ | PROT_WRITE,
++		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1,
++		    0) == (void *)(uintptr_t)AN7552_NPU_BASE);
++	q = (void *)(uintptr_t)(AN7552_NPU_BASE + PN_CONTROL);
++	assert(pn_compare(2, 0, 1, 0) == 2);
++	q[0] = 1;
++	q[1] = 2;
++	q[2] = 2;
++	q[6] = 1;
++	native_pn_service();
++	assert(q[8] == 1 && q[7] == 1);
++	assert(pn_compare(2, 0, 0, 0) == 0);
++	assert(pn_compare(2, 0, 1, 0) == 1);
++	assert(pn_compare(2, 0, 1, 0) == 0);
++	assert(pn_compare(2, 0, 0xffffffff, 0) == 1);
++	assert(pn_compare(2, 0, 0, 1) == 1);
++	assert(pn_compare(2, 0, 0xffffffff, 0) == 0);
++	assert(pn_compare(2, 15, 1, 0) == 1 && pn_compare(2, 16, 1, 0) == 1);
++	assert(pn_compare(2, 17, 1, 0) == 3 && pn_compare(2048, 0, 1, 0) == 3);
++	assert(pn_compare(2, 0, 1, 65536) == 3);
++	q[0] = 2;
++	q[6] = 0;
++	native_pn_service();
++	assert(pn_compare(2, 0, 2, 0) == 2);
++	q[0] = 3;
++	q[6] = 1;
++	native_pn_service();
++	assert(pn_compare(2, 0, 1, 0) == 1);
++	entry = pn_entry(2);
++	assert(entry[1] == 3);
++	q[0] = 4;
++	q[1] = 1;
++	q[3] = 0;
++	q[4] = 2;
++	q[5] = 0;
++	native_pn_service();
++	assert(q[7] == 1 && q[8] == 4);
++	native_pn_service();
++	assert(q[7] == 1);
++	q[0] = 5;
++	native_pn_service();
++	assert(q[7] == 0 && q[8] == 5);
++	q[0] = 6;
++	q[9] = 1;
++	native_pn_service();
++	assert(q[8] == 5);
++	q[9] = 0;
++	/* A recovery snapshot revokes RX until reinstall, and retains all TIDs. */
++	volatile uint32_t *saved = (void *)(uintptr_t)0x441a0000;
++	for (unsigned int i = 1; i < 17; i++)
++		assert(pn_compare(2, i, i + 23, 42 + i) == 1);
++	q[0] = 7;
++	q[1] = 3;
++	q[6] = 0;
++	native_pn_service();
++	assert(q[8] == 7 && q[7] == 1 && !entry[0]);
++	assert(saved[0] == 2 && saved[1] == 0);
++	for (unsigned int i = 1; i < 17; i++)
++		assert(saved[i * 2] == i + 23 && saved[i * 2 + 1] == 42 + i);
++	assert(pn_compare(2, 0, 3, 0) == 2);
++	q[0] = 8;
++	q[1] = 2;
++	q[6] = 1;
++	native_pn_service();
++	assert(q[7] == 1 && pn_compare(2, 0, 2, 0) == 0);
++	for (unsigned int i = 1; i < 17; i++) {
++		assert(pn_compare(2, i, i + 23, 42 + i) == 0);
++		assert(pn_compare(2, i, i + 24, 42 + i) == 1);
++	}
++	assert(pn_compare(2, 0, 3, 0) == 1);
++	q[0] = 9;
++	q[1] = 3;
++	q[6] = 1;
++	native_pn_service();
++	assert(q[7] == 2 && entry[0] == 1); /* Wrong key must not revoke it. */
++	q[0] = 10;
++	q[6] = 0;
++	native_pn_service();
++	assert(q[7] == 1 && saved[0] == 3 && !entry[0]);
++	q[0] = 11;
++	native_pn_service();
++	assert(q[7] == 2);
++	uint8_t packet[128] = { 0 };
++	uint32_t cookie;
++	put32(packet, 0x10000080);
++	put32(packet + 4, 0x80090003);
++	put32(packet + 8, 0x00040080);
++	put32(packet + 32, 0x4188);
++	put32(packet + 40, 0x0030);
++	put32(packet + 48, 1);
++	pn_entry(3)[0] = 1;
++	pn_entry(3)[1] = 9;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31 && cookie == 9);
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	put32(packet + 48, 2);
++	packet[16] = 3;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[16] = 1;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[16] = 0;
++	put32(packet + 48, 3);
++	packet[6] |= 0x20;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[6] &= ~0x20;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[16] = 3;
++	put32(packet + 48, 4);
++	packet[64] = 0xaa;
++	packet[65] = 0xaa;
++	packet[66] = 3;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[16] = 1;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[64] = 2;
++	packet[65] = 0;
++	packet[66] = 0;
++	packet[16] = 3;
++	put32(packet + 48, 5);
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	puts("PASS: PN replay/duplicate/carry, TID isolation, key revocation/reset, bounds and command ordering");
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c b/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
+new file mode 100644
+index 0000000000..b9654fd82f
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/tests/rx-ownership.c
+@@ -0,0 +1,150 @@
++/* SPDX-License-Identifier: MIT */
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include "../protocol.h"
++static void barrier(void)
++{
++	__sync_synchronize();
++}
++static uint32_t read32(uint32_t address)
++{
++	if (address == 0x1fb50fe4 &&
++	    *(volatile uint32_t *)(uintptr_t)0x1fb50fe0 == 0x80000000)
++		return 0;
++	return *(volatile uint32_t *)(uintptr_t)address;
++}
++static uint32_t packet_word(volatile uint8_t *p)
++{
++	return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
++	       ((uint32_t)p[3] << 24);
++}
++#include "../pn.c.inc"
++#include "../rx-security.c.inc"
++#include "../rx-parse.h"
++static uint32_t packet_mac_low(volatile uint8_t *p)
++{
++	return packet_word(p);
++}
++static uint32_t packet_mac_high(volatile uint8_t *p)
++{
++	return p[4] | (uint32_t)p[5] << 8;
++}
++#include "../rro.c.inc"
++#include "../ppe.c.inc"
++static void map(uint32_t address, size_t length)
++{
++	assert(mmap((void *)(uintptr_t)address, length, PROT_READ | PROT_WRITE,
++		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1,
++		    0) == (void *)(uintptr_t)address);
++}
++int main(void)
++{
++	volatile uint32_t *q, *data, *ring, *host, *free_ids, *states;
++	volatile uint8_t *packet;
++	map(AN7552_NPU_BASE, 4096);
++	map(0x44010000, 0xf0000);
++	map(0x441b0000, 0x30000);
++	map(0x442c0000, 0x40000);
++	map(0x44e00000, 0xc00000);
++	map(0x49000000, 0x30000);
++	map(0x49200000, 4096);
++	map(0x49300000, 4096);
++	map(0x200d4000, 0x5000);
++	map(0x1ec0d000, 4096);
++	map(0x1fb50000, 4096);
++	(void)native_pn_service;
++	q = (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
++	q[0] = 0x89010000;
++	q[1] = AN7552_RX_RING_COUNT;
++	q[4] = 1;
++	q[18] = 0x89300000;
++	q[20] = 1;
++	q[21] = 0;
++	q[22] = AN7552_RX_BUFFER_COUNT - 1;
++	*rx_words(q[18]) = AN7552_RX_RING_COUNT - 2;
++	free_ids = rx_words(AN7552_RX_FREE_HOST);
++	states = rx_words(AN7552_RX_STATE_HOST);
++	for (uint32_t i = 0; i < AN7552_RX_BUFFER_COUNT; i++)
++		free_ids[i] = i;
++	states[0] = 1;
++	for (uint32_t band = 0; band < 2; band++) {
++		data = (void *)(uintptr_t)(AN7552_NPU_BASE +
++					   AN7552_RX_DATA_CONTROL + band * 64);
++		data[0] = 0x89000000 + band * 0x8000;
++		data[1] = AN7552_RX_RING_COUNT;
++		data[4] = 0x200d4500 + band * 0x4000;
++		data[5] = AN7552_RX_RING_COUNT - 2;
++		data[6] = AN7552_RX_RING_COUNT - 1;
++		data[11] = 1800;
++	}
++	ring = rx_words(AN7552_RX_COMPLETE_HOST);
++	for (uint32_t i = 0; i < AN7552_RX_RING_COUNT; i++)
++		ring[i * 4 + 3] = 15U << 28;
++	ring[0] = AN7552_RX_BUFFER_HOST;
++	ring[1] = (64U << 16) | (1U << 30);
++	ring[2] = AN7552_RX_TOKEN_BASE << 16;
++	ring[3] = 0;
++	host = rx_words(0x89000000);
++	host[0] = 0x89200000;
++	host[1] = 1800U << 16;
++	host[2] = 1234U << 16;
++	packet = (void *)rx_words(AN7552_RX_BUFFER_HOST);
++	for (uint32_t i = 0; i < 64; i++)
++		packet[i] = i;
++	native_rro_receive();
++	assert(!q[6] && q[7] == 1 && q[2] == 1 && q[16] == 1);
++	assert(!memcmp((void *)packet, (void *)rx_words(0x89200000), 64));
++	assert((rx_words(q[0])[2] >> 16) == 1234);
++	assert(states[0] == 0 && free_ids[0] == 0 && q[21] == 1 &&
++	       q[22] == AN7552_RX_BUFFER_COUNT);
++	assert(read32(0x1ec0d1a8) == 1);
++	native_rro_receive();
++	assert(q[7] == 1);
++	*(volatile uint32_t *)(uintptr_t)0x200d450c = 1;
++	native_rro_receive();
++	assert(states[1] == 1 && q[20] == 2);
++	assert(rx_words(AN7552_RX_DATA_RING_HOST +
++			(AN7552_RX_RING_COUNT - 1) * 16)[0] ==
++	       AN7552_RX_BUFFER_HOST + 2048);
++	data = (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL);
++	assert(data[9] == 1);
++	*(volatile uint32_t *)(uintptr_t)0x200d450c = 2;
++	native_rx_refill(0);
++	assert(rx_words(AN7552_RX_DATA_RING_HOST)[3] == (1U << 28));
++	volatile uint32_t *ppe = (void *)(uintptr_t)(AN7552_NPU_BASE + 0x6c0);
++	ppe[0] = 2;
++	rx_words(0x842f0000)[1] = 0x80000000;
++	states[42] = 2;
++	assert(native_ppe_submit(42, AN7552_RX_BUFFER_HOST + 42 * 2048, 64));
++	assert(ppe[12] == 1 && ppe[1] == 1 && read32(0x1fb50808) == 1);
++	volatile uint32_t *saved = rx_metadata(42);
++	saved[0] = AN7552_RX_BUFFER_HOST + 42 * 2048;
++	saved[1] = (64U << 16) | (1U << 30);
++	saved[2] = (AN7552_RX_TOKEN_BASE + 42) << 16;
++	saved[7] = 64;
++	memset((void *)rx_words(0x84010000 + 42 * 160), 7, 64);
++	memset((void *)rx_words(saved[0]), 7, 64);
++	q[2] = 0;
++	data[2] = 0;
++	host[1] = 1800U << 16;
++	*(volatile uint32_t *)(uintptr_t)0x1fb50fe4 = 1;
++	*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0xbf00002a;
++	*(volatile uint32_t *)(uintptr_t)0x1fb50fdc = 0x000f0005;
++	native_ppe_service();
++	assert(!ppe[3] && !ppe[12] && ppe[15] == 1 && !states[42]);
++	assert(rx_words(0x842f9000)[2] == 0x200f0005);
++	assert(*(volatile uint8_t *)rx_words(0x89200000) == 7);
++	states[43] = 2;
++	ppe[12] = 1;
++	*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0xc000002b;
++	native_ppe_service();
++	assert(!ppe[3] && !ppe[12] && ppe[14] == 1 && !states[43]);
++	*(volatile uint32_t *)(uintptr_t)0x1fb50fe0 = 0xc000002b;
++	native_ppe_service();
++	assert(ppe[3] == 4);
++	puts("PASS: RX copy, token translation, source recycle, refill and empty ring");
++	return 0;
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-parse.c b/package/firmware/an7552-npu-firmware/src/tests/rx-parse.c
+new file mode 100644
+index 0000000000..cc3304e5a0
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/tests/rx-parse.c
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: MIT */
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include "../rx-parse.h"
++static void put32(uint8_t *p, uint32_t n)
++{
++	p[0] = n;
++	p[1] = n >> 8;
++	p[2] = n >> 16;
++	p[3] = n >> 24;
++}
++int main(void)
++{
++	uint8_t p[256] = { 0 };
++	struct rx_metadata m;
++	put32(p, 0x10000000 | 160);
++	put32(p + 4, 0x800f0002);
++	put32(p + 8, 0x00040080);
++	put32(p + 12, 1U << 16);
++	put32(p + 32, 0x4188);
++	put32(p + 40, (5U << 16) | 0x1230);
++	put32(p + 48, 0x87654321);
++	p[52] = 0xab;
++	p[53] = 0xcd;
++	p[96] = 2;
++	p[108] = 8;
++	p[110] = 0x45;
++	p[113] = 50;
++	p[119] = 6;
++	p[142] = 0x50;
++	assert(rx_parse(p, 160, 0, &m) == RX_PARSE_OK);
++	assert(m.offset == 96 && m.length == 64 && m.wcid == 2 && m.tid == 5);
++	assert(m.pn_low == 0x87654321 && m.pn_high == 0xcdab &&
++	       m.sequence == 0x123);
++	for (unsigned int n = 0; n < 160; n++)
++		assert(rx_parse(p, n, 0, &m) != RX_PARSE_OK);
++	assert(rx_parse(p, 160, 1, &m) == RX_PARSE_TYPE);
++	assert(rx_parse(p, 160, 2, &m) == RX_PARSE_TYPE);
++	p[7] |= 2;
++	assert(rx_parse(p, 160, 0, &m) == RX_PARSE_SECURITY);
++	p[7] &= ~2;
++	p[33] |= 4;
++	assert(rx_parse(p, 160, 0, &m) == RX_PARSE_FRAGMENT);
++	p[33] &= ~4;
++	p[40] |= 1;
++	assert(rx_parse(p, 160, 0, &m) == RX_PARSE_FRAGMENT);
++	p[40] &= ~1;
++	p[16] = 1;
++	assert(rx_parse(p, 160, 0, &m) == RX_PARSE_OK);
++	p[16] = 0;
++	p[96] = 1;
++	assert(rx_parse(p, 160, 0, &m) == RX_PARSE_PROTOCOL);
++	p[96] = 2;
++	p[108] = 0x88;
++	p[109] = 0x8e;
++	assert(rx_parse(p, 160, 0, &m) == RX_PARSE_PROTOCOL);
++	long page = sysconf(_SC_PAGESIZE);
++	uint8_t *guard = mmap(NULL, page * 2, PROT_READ | PROT_WRITE,
++			      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	assert(guard != MAP_FAILED && !mprotect(guard + page, page, PROT_NONE));
++	for (unsigned int n = 0; n < 256; n++) {
++		uint8_t *at = guard + page - n;
++		memcpy(at, p, n);
++		if (n >= 4)
++			put32(at, 0x10000000 | n);
++		(void)rx_parse(at, n, 0, &m);
++	}
++	munmap(guard, page * 2);
++	puts("PASS: RX metadata, cipher/error/fragment/control exclusions and guarded truncation");
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/station-frame.c b/package/firmware/an7552-npu-firmware/src/tests/station-frame.c
+new file mode 100644
+index 0000000000..f1d96ee831
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/tests/station-frame.c
+@@ -0,0 +1,55 @@
++/* SPDX-License-Identifier: MIT */
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include "../protocol.h"
++#include "../station.c.inc"
++
++static void check(const uint8_t *frame, uint32_t length, int expected)
++{
++	/* A guard page catches even a single read past a truncated header. */
++	size_t page = sysconf(_SC_PAGESIZE);
++	uint8_t *mapping = mmap(NULL, page * 2, PROT_READ | PROT_WRITE,
++				MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	uint8_t *packet;
++
++	assert(mapping != MAP_FAILED && length < page);
++	assert(!mprotect(mapping + page, page, PROT_NONE));
++	packet = mapping + page - length;
++	memcpy(packet, frame, length);
++	assert(station_data_frame(packet, length) == expected);
++	assert(!munmap(mapping, page * 2));
++}
++
++int main(void)
++{
++	(void)station_learn;
++	uint8_t frame[26] = { 0 };
++	uint32_t tags, length;
++
++	for (tags = 0; tags <= 3; tags++) {
++		memset(frame, 0, sizeof(frame));
++		for (uint32_t i = 0; i < tags; i++) {
++			frame[12 + i * 4] = i ? 0x81 : 0x88;
++			frame[13 + i * 4] = i ? 0x00 : 0xa8;
++		}
++		length = 14 + tags * 4;
++		frame[length - 2] = 0x08;
++		check(frame, length, tags <= 2);
++		for (uint32_t i = 0; i < length; i++)
++			check(frame, i, 0);
++		frame[length - 2] = 0x88;
++		frame[length - 1] = 0x8e;
++		check(frame, length, 0);
++	}
++	memset(frame, 0, sizeof(frame));
++	frame[12] = 0x05;
++	frame[13] = 0xff;
++	check(frame, 14, 0);
++	puts("PASS: data, EAPOL, VLAN, nested VLAN and truncated headers");
++	return 0;
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/txfree.c b/package/firmware/an7552-npu-firmware/src/tests/txfree.c
+new file mode 100644
+index 0000000000..b33151d9a3
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/tests/txfree.c
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: MIT */
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include "../protocol.h"
++static void barrier(void)
++{
++	__sync_synchronize();
++}
++static uint32_t read32(uint32_t address)
++{
++	return *(volatile uint32_t *)(uintptr_t)address;
++}
++#include "../txfree.c.inc"
++int main(void)
++{
++	(void)native_txfree;
++	uint32_t q[16] = { 0 };
++	uint32_t *work = mmap((void *)(uintptr_t)AN7552_FORWARD_WORK_NPU,
++			      AN7552_DIRECT_TOKENS * 16, PROT_READ | PROT_WRITE,
++			      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
++			      -1, 0);
++	uint32_t packet[8] = { (6U << 27) | (2U << 16), 5U << 16, 1U << 31,
++			       1U << 30, 5 | (2048U << 15) };
++
++	assert(work == (void *)(uintptr_t)AN7552_FORWARD_WORK_NPU);
++	work[5 * 4] = 2;
++	assert(!txfree_walk((void *)packet, 20, q, 0));
++	assert(work[5 * 4] == 2);
++	assert(!txfree_walk((void *)packet, 20, q, 1));
++	assert(work[5 * 4] == 3 && q[8] == 1 && q[9] == 1);
++	assert(txfree_walk((void *)packet, 20, q, 1) == 5);
++	for (uint32_t length = 0; length < 20; length++)
++		assert(txfree_walk((void *)packet, length, q, 0));
++	packet[0] = (6U << 27) | (1U << 16);
++	assert(txfree_walk((void *)packet, 20, q, 0) == 4);
++	packet[4] = 5 | (32767U << 15);
++	assert(!txfree_walk((void *)packet, 20, q, 0));
++	packet[4] = 16384 | (32767U << 15);
++	assert(txfree_walk((void *)packet, 20, q, 0) == 4);
++	packet[4] = 5 | (32767U << 15);
++	packet[1] = 4U << 16;
++	assert(txfree_walk((void *)packet, 20, q, 0) == 2);
++	packet[1] = 7U << 16;
++	packet[3] = 1U << 31;
++	assert(!txfree_walk((void *)packet, 20, q, 0));
++	assert(!munmap(work, AN7552_DIRECT_TOKENS * 16));
++	puts("PASS: TXFREE bounds, counts, versions, host/direct tokens and double completion");
++	return 0;
++}
+diff --git a/package/firmware/an7552-npu-firmware/src/txfree.c.inc b/package/firmware/an7552-npu-firmware/src/txfree.c.inc
+new file mode 100644
+index 0000000000..28a9b4c77f
+--- /dev/null
++++ b/package/firmware/an7552-npu-firmware/src/txfree.c.inc
+@@ -0,0 +1,135 @@
++/* SPDX-License-Identifier: MIT */
++/* Completion parsing runs before publishing the buffer to Linux. */
++static uint32_t packet_word(volatile uint8_t *p)
++{
++	if (!((uintptr_t)p & 3))
++		return *(const volatile uint32_t *)p;
++	return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
++	       ((uint32_t)p[3] << 24);
++}
++
++static int txfree_walk(volatile uint8_t *packet, uint32_t length,
++		       volatile uint32_t *control, int commit)
++{
++	uint32_t total, version, count = 0, offset = 8;
++
++	if (length < 8)
++		return 1;
++	if ((packet_word(packet) >> 27) != 6)
++		return 0;
++	total = (packet_word(packet) >> 16) & 1023;
++	version = (packet_word(packet + 4) >> 16) & 15;
++	if (version < 5 || version > 7)
++		return 2;
++	while (count < total) {
++		uint32_t info;
++
++		if (offset + 4 > length)
++			return 3;
++		info = packet_word(packet + offset);
++		offset += 4;
++		if (info & (1U << 31)) {
++			if (version == 7 && offset + 4 <= length &&
++			    (packet_word(packet + offset) & (1U << 31)))
++				offset += 4;
++			continue;
++		}
++		if (info & (1U << 30))
++			continue;
++		for (uint32_t i = 0; i < 2; i++) {
++			uint32_t token = (info >> (15 * i)) & 32767;
++			volatile uint32_t *work;
++
++			if (token == 32767)
++				continue;
++			if (++count > total || token >= AN7552_TXWI_TOKENS)
++				return 4;
++			if (!commit)
++				continue;
++			if (token >= AN7552_DIRECT_TOKENS) {
++				control[9]++;
++				continue;
++			}
++			work = (void *)(uintptr_t)(AN7552_FORWARD_WORK_NPU +
++						   token * 16);
++			if (work[0] != 2)
++				return 5;
++			barrier();
++			work[0] = 3;
++			control[8]++;
++		}
++	}
++	return 0;
++}
++
++static void native_txfree(uint32_t band)
++{
++	volatile uint32_t *q =
++		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_TXFREE_CONTROL +
++				    band * 64);
++	volatile uint32_t *descriptor, *host;
++	volatile uint8_t *packet, *destination;
++	uint32_t index, producer, info, length, result, address, capacity;
++	uint32_t hardware = AN7552_TXFREE_RING_HOST + band * 0x2000;
++
++	if (!q[4]) {
++		q[5] = 0;
++		return;
++	}
++	q[5] = 1;
++	if (q[6])
++		return;
++	index = q[12];
++	producer = q[2];
++	if (index == read32(q[3] + 12) || producer == q[15])
++		return;
++	descriptor =
++		(void *)(uintptr_t)(((hardware & 0x3fffffff) | 0x40000000) +
++				    index * 16);
++	info = descriptor[1];
++	if (!(info & (1U << 31)))
++		return;
++	barrier();
++	length = (info >> 16) & 16383;
++	address = descriptor[0];
++	q[10] = info;
++	q[11] = length;
++	if (!(info & (1U << 30)) || !length || length > 2048 ||
++	    address != AN7552_TXFREE_BUFFER_HOST + band * 0x100000 +
++			       index * 2048) {
++		q[6] = 6;
++		return;
++	}
++	host = (void *)(uintptr_t)(((q[0] & 0x3fffffff) | 0x40000000) +
++				   producer * 16);
++	capacity = (host[1] >> 16) & 16383;
++	if ((host[1] & (1U << 31)) || capacity < length ||
++	    host[0] < 0x80000000 || host[0] > 0xa0000000 - length) {
++		q[6] = 7;
++		return;
++	}
++	packet = (void *)(uintptr_t)((address & 0x3fffffff) | 0x40000000);
++	result = txfree_walk(packet, length, q, 0);
++	if (!result)
++		result = txfree_walk(packet, length, q, 1);
++	if (result) {
++		q[6] = result;
++		return;
++	}
++	/* Preserve host completions and station statistics for the normal driver. */
++	destination = (void *)(uintptr_t)((host[0] & 0x3fffffff) | 0x40000000);
++	for (uint32_t i = 0; i < length; i++)
++		destination[i] = packet[i];
++	host[3] = descriptor[3];
++	barrier();
++	host[1] = info;
++	q[7]++;
++	barrier();
++	q[2] = (producer + 1) % q[1];
++	/* Updating the virtual RX producer raises the NPU host interrupt. */
++	*(volatile uint32_t *)(uintptr_t)(0x1ec0d188 + band * 16) = q[2];
++	descriptor[1] = 2048U << 16;
++	barrier();
++	*(volatile uint32_t *)(uintptr_t)(q[3] + 8) = index;
++	q[12] = (index + 1) % AN7552_TXFREE_COUNT;
++}
+-- 
+2.47.3
+

@@ -1,0 +1,39 @@
+From 483c9e68203162cf6b897d76b186065599e065bf Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 24 Oct 2026 13:05:14 +0000
+Subject: [PATCH 087/162] airoha: an7563: Xiaomi BE5000: make the 2.5G port WAN
+
+Use eth1 as WAN with DHCP and lan1-lan3 as LAN, as on the stock firmware.
+Take the factory LAN and WAN MACs from the stock U-Boot environment,
+which stays in the first block of the art partition; fall back to a
+random pair kept in the network config.
+---
+ .../airoha/an7563/base-files/etc/board.d/02_network  | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/board.d/02_network b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+index 5584349569..6f330dd563 100644
+--- a/target/linux/airoha/an7563/base-files/etc/board.d/02_network
++++ b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+@@ -15,7 +15,17 @@ an7563_setup_interfaces()
+ 		ucidef_set_interface_lan "eth0"
+ 		;;
+ 	xiaomi,be5000)
+-		ucidef_set_interface_lan "lan1 lan2 lan3 eth1"
++		# 2.5G port is WAN like on stock. The factory MACs stay in the stock
++		# U-Boot environment, which is the first block of "art"; fall back to
++		# a random pair kept in the config if it is gone
++		local lan_mac=$(mtd_get_mac_ascii art ethaddr)
++		local wan_mac=$(mtd_get_mac_ascii art ethaddr_wan)
++		[ -n "$lan_mac" ] || lan_mac=$(macaddr_random)
++		[ -n "$wan_mac" ] || wan_mac=$(macaddr_add "$lan_mac" 1)
++		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "eth1"
++		ucidef_set_interface_macaddr "lan" "$lan_mac"
++		ucidef_set_interface_macaddr "wan" "$wan_mac"
++		ucidef_set_label_macaddr "$wan_mac"
+ 		;;
+ 	*)
+ 		echo "Unsupported hardware. Network interfaces not initialized"
+-- 
+2.47.3
+

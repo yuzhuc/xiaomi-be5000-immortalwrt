@@ -1,0 +1,62 @@
+From 9495da2e6955d3bdb8b01fc711c809782eab4b0a Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Mon, 30 Nov 2026 11:52:57 +0000
+Subject: [PATCH 157/162] mt76: mt7996: set up VoW for a station when it is
+ authorized
+
+The firmware rejected UNI_VOW_DRR_CTRL (status 0xc0000001) on 5 of 32
+associations on the Xiaomi BE5000: the command followed the STA_REC that
+creates the station. It is sent again on authorization, so send it for a
+station only there. 42 associations with the patch, no rejected command.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ ...-for-a-station-when-it-is-authorized.patch | 36 +++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+ create mode 100644 package/kernel/mt76/patches/998-mt7996-set-up-vow-for-a-station-when-it-is-authorized.patch
+
+diff --git a/package/kernel/mt76/patches/998-mt7996-set-up-vow-for-a-station-when-it-is-authorized.patch b/package/kernel/mt76/patches/998-mt7996-set-up-vow-for-a-station-when-it-is-authorized.patch
+new file mode 100644
+index 0000000000..5f75221a5e
+--- /dev/null
++++ b/package/kernel/mt76/patches/998-mt7996-set-up-vow-for-a-station-when-it-is-authorized.patch
+@@ -0,0 +1,36 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] wifi: mt76: mt7996: set up VoW for a station when it is authorized
++
++mt7996_mcu_add_sta() sends the per-station VoW commands right after the
++STA_REC, both when a station associates and when it is authorized. The
++STA_REC goes through the WA processor and UNI_VOW_DRR_CTRL goes straight
++to WM. After the STA_REC that creates the station the firmware sometimes
++rejects the command, apparently because WM does not know the station yet:
++
++  Message 00120037 (seq 6) cid 0037 failed: firmware status 0xc0000001
++
++On the Xiaomi BE5000 this happened on 5 of 32 associations. The commands
++are sent again on authorization, where they succeed.
++
++Send them for a station only on authorization: 42 associations, no
++rejected command.
++
++Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
++---
++--- a/mt7996/mcu.c
+++++ b/mt7996/mcu.c
++@@ -3427,6 +3427,14 @@ out:
++ 	if (ret || conn_state == CONN_STATE_DISCONNECT)
++ 		return ret;
++ 
+++	/* The STA_REC goes through the WA processor and the VoW commands go
+++	 * straight to WM, so right after the STA_REC that creates a station
+++	 * WM may not know it yet and rejects UNI_VOW_DRR_CTRL with
+++	 * 0xc0000001. Set a station up once, when it is authorized.
+++	 */
+++	if (msta_link && conn_state != CONN_STATE_PORT_SECURE)
+++		return 0;
+++
++ 	mt7996_mcu_sta_init_vow(dev, &link->mt76, wcid, weight);
++ 
++ 	return 0;
+-- 
+2.47.3
+

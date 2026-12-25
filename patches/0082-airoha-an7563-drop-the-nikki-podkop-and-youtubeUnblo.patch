@@ -1,0 +1,40 @@
+From 842f6b38edfc076d232a08fa8438848beeb6ed18 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Wed, 21 Oct 2026 23:47:35 +0000
+Subject: [PATCH 082/162] airoha: an7563: drop the nikki, podkop and
+ youtubeUnblock feeds too
+
+downloads.openwrt.org has none of these feeds either, so apk update
+reported them as unavailable. Their packages are published with the
+kernel modules.
+---
+ .../base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+index c5fde660c2..28ed6fdcab 100644
+--- a/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+@@ -3,8 +3,9 @@
+ # downloads.openwrt.org has no airoha/an7563 target. The kernel modules of
+ # this build are published per kernel build at the URL below; point the
+ # target feed there, or drop it when the kernel version is unknown. The
+-# packages of the awg and zapret feeds are published there too, so drop
+-# their feeds, which downloads.openwrt.org does not have either.
++# packages of the awg, zapret, nikki, podkop and youtubeUnblock feeds are
++# published there too, so drop their feeds, which downloads.openwrt.org
++# does not have either.
+ 
+ . /lib/functions.sh
+ 
+@@ -20,6 +21,6 @@ if [ -n "$kernel" ]; then
+ else
+ 	sed -i "\,/targets/airoha/an7563/,d" "$feeds"
+ fi
+-sed -i "\,/packages/[^/]*/\(awg\|zapret\)/packages.adb\$,d" "$feeds"
++sed -i "\,/packages/[^/]*/\(awg\|zapret\|nikki\|podkop\|youtubeUnblock\)/packages.adb\$,d" "$feeds"
+ 
+ exit 0
+-- 
+2.47.3
+

@@ -1,0 +1,61 @@
+From 756b19d7515eee4213737962897c9482a0969398 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Thu, 22 Oct 2026 00:38:11 +0000
+Subject: [PATCH 083/162] an7552-npu-firmware: read frames for Linux through
+ the cached alias
+
+Frames for the router itself (VPN, services, LuCI over Wi-Fi) are copied
+by the NPU into Linux buffers one word at a time, and every load from
+the uncached alias of the receive buffer is a separate DDR access of
+about 80 cycles: some 48k cycles per full-size frame, which capped
+traffic from Wi-Fi to the router at ~150 Mbit/s with the NPU on.
+
+Read the source through the cached alias, as the header parser already
+does: buffers are reused in FIFO order of 6144 tokens, so no line of an
+earlier use is still in the NPU cache, and a cache line costs one DDR
+access instead of eight. Wi-Fi to the router goes from 152 to 437-458
+Mbit/s (2x2 160 MHz client, iperf3 to the router); forwarding and
+router to Wi-Fi are unchanged. 3 x 200 MB over SSH arrived intact.
+---
+ package/firmware/an7552-npu-firmware/Makefile      |  2 +-
+ package/firmware/an7552-npu-firmware/src/rro.c.inc | 11 ++++++++---
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/package/firmware/an7552-npu-firmware/Makefile b/package/firmware/an7552-npu-firmware/Makefile
+index e1472ee25b..ef6b53f2fa 100644
+--- a/package/firmware/an7552-npu-firmware/Makefile
++++ b/package/firmware/an7552-npu-firmware/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=an7552-npu-firmware
+ PKG_VERSION:=1
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=COPYING
+ PKG_BUILD_DEPENDS:=riscv32-elf-gcc/host
+diff --git a/package/firmware/an7552-npu-firmware/src/rro.c.inc b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+index 914aeeb950..f72a55b49a 100644
+--- a/package/firmware/an7552-npu-firmware/src/rro.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rro.c.inc
+@@ -142,9 +142,14 @@ static int rx_deliver_words(uint32_t token, uint32_t band,
+ 	volatile uint32_t *q =
+ 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
+ 	volatile uint32_t *data, *host, *completion, *sidecar;
+-	volatile uint8_t *packet = (void *)rx_words(AN7552_RX_BUFFER_HOST +
+-						    token * 2048),
+-			 *destination;
++	/* Read the frame through the cached alias, like the header parser:
++	 * buffers are reused in FIFO order of 6144 tokens, so no line of an
++	 * earlier use is still cached. A cache line costs one DDR access
++	 * instead of one per word.
++	 */
++	const volatile uint8_t *packet =
++		RX_HEADER_ALIAS(AN7552_RX_BUFFER_HOST + token * 2048);
++	volatile uint8_t *destination;
+ 	uint32_t length = (saved[1] >> 16) & 16383, producer = q[2], host_index,
+ 		 info, copied = 0;
+ 	data = (void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RX_DATA_CONTROL +
+-- 
+2.47.3
+

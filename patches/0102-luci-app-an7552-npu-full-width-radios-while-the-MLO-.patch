@@ -1,0 +1,277 @@
+From 860751d6b67ece25ea97271bef6da7193ace7c93 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pavel@chartmogul.com>
+Date: Fri, 30 Oct 2026 20:46:56 +0000
+Subject: [PATCH 102/162] luci-app-an7552-npu: full-width radios while the MLO
+ network is on
+
+hostapd keeps a 2.4 GHz radio at 20 MHz next to overlapping networks, so
+the MLO link on 2.4 GHz stays narrow. While MLO is on, set the 2.4 GHz
+radio to EHT40 with noscan and the 5 GHz radio to EHT160 when its channel
+is in 36-64; keep the previous values in an7552-npu.mlo and restore them
+when MLO is off.
+---
+ .../config/luci-app-an7552-npu/Makefile       |  2 +-
+ .../luci-static/resources/view/an7552-npu.js  |  2 +-
+ .../luci-app-an7552-npu/po/de/an7552-npu.po   |  4 +-
+ .../luci-app-an7552-npu/po/es/an7552-npu.po   |  4 +-
+ .../luci-app-an7552-npu/po/fr/an7552-npu.po   |  4 +-
+ .../po/pt_BR/an7552-npu.po                    |  4 +-
+ .../luci-app-an7552-npu/po/ru/an7552-npu.po   |  4 +-
+ .../po/templates/an7552-npu.pot               |  2 +-
+ .../luci-app-an7552-npu/po/uk/an7552-npu.po   |  4 +-
+ .../po/zh_Hans/an7552-npu.po                  |  4 +-
+ .../root/etc/init.d/an7552-npu                | 65 +++++++++++++++++--
+ 11 files changed, 76 insertions(+), 23 deletions(-)
+
+diff --git a/package/network/config/luci-app-an7552-npu/Makefile b/package/network/config/luci-app-an7552-npu/Makefile
+index 0f19ead518..68c43338f6 100644
+--- a/package/network/config/luci-app-an7552-npu/Makefile
++++ b/package/network/config/luci-app-an7552-npu/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=luci-app-an7552-npu
+ PKG_VERSION:=1
+-PKG_RELEASE:=6
++PKG_RELEASE:=7
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ LUCI_TITLE:=LuCI switch for the AN7552 Wi-Fi NPU offload
+diff --git a/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+index ef7ee1ab97..07e90ec894 100644
+--- a/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
++++ b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+@@ -35,7 +35,7 @@ return view.extend({
+ 		o.placeholder = _('off');
+ 
+ 		s = m.section(form.NamedSection, 'mlo', 'mlo', _('Wi-Fi 7 MLO'),
+-			_('A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops.') + '<br /><br />' +
++			_('A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64).') + '<br /><br />' +
+ 			_('The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off.'));
+ 
+ 		o = s.option(form.Flag, 'enabled', _('Enable MLO network'));
+diff --git a/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
+index 60d71fb146..a0c1ceb4a4 100644
+--- a/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
+@@ -58,8 +58,8 @@ msgstr "aus"
+ msgid "Wi-Fi 7 MLO"
+ msgstr "Wi-Fi 7 MLO"
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
+-msgstr "Ein eigenes Netz für Wi-Fi-7-Geräte auf 2,4 und 5 GHz gleichzeitig (Multi-Link Operation). Ein solches Gerät bleibt über beide Bänder verbunden und arbeitet auf 2,4 GHz weiter, wenn 5 GHz ausfällt."
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
++msgstr "Ein eigenes Netz für Wi-Fi-7-Geräte auf 2,4 und 5 GHz gleichzeitig (Multi-Link Operation). Ein solches Gerät bleibt über beide Bänder verbunden und arbeitet auf 2,4 GHz weiter, wenn 5 GHz ausfällt. Solange das MLO-Netz aktiv ist, arbeiten alle Netze des Routers auf 2,4 GHz mit 40 MHz und auf 5 GHz mit 160 MHz (Kanäle 36–64)."
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+ msgstr "Das Netz verwendet nur WPA3. Ändern Sie es nur hier: Der Router baut es aus diesen Einstellungen auf und entfernt es, wenn MLO aus ist."
+diff --git a/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
+index 7a8182c7af..c631ca0af8 100644
+--- a/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
+@@ -58,8 +58,8 @@ msgstr "desactivado"
+ msgid "Wi-Fi 7 MLO"
+ msgstr "Wi-Fi 7 MLO"
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
+-msgstr "Una red aparte para dispositivos Wi-Fi 7 en 2,4 y 5 GHz a la vez (Multi-Link Operation). Un dispositivo así permanece conectado por ambas bandas y sigue funcionando en 2,4 GHz si se pierde 5 GHz."
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
++msgstr "Una red aparte para dispositivos Wi-Fi 7 en 2,4 y 5 GHz a la vez (Multi-Link Operation). Un dispositivo así permanece conectado por ambas bandas y sigue funcionando en 2,4 GHz si se pierde 5 GHz. Mientras la red MLO está activa, todas las redes del router usan 40 MHz en 2,4 GHz y 160 MHz en 5 GHz (canales 36–64)."
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+ msgstr "La red solo usa WPA3. Cámbiela solo aquí: el router la crea a partir de estos ajustes y la elimina cuando MLO está desactivado."
+diff --git a/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
+index a28fde46c9..da8fff6026 100644
+--- a/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
+@@ -58,8 +58,8 @@ msgstr "désactivé"
+ msgid "Wi-Fi 7 MLO"
+ msgstr "Wi-Fi 7 MLO"
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
+-msgstr "Un réseau séparé pour les appareils Wi-Fi 7 sur 2,4 et 5 GHz à la fois (Multi-Link Operation). Un tel appareil reste connecté sur les deux bandes et continue à fonctionner en 2,4 GHz si le 5 GHz est perdu."
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
++msgstr "Un réseau séparé pour les appareils Wi-Fi 7 sur 2,4 et 5 GHz à la fois (Multi-Link Operation). Un tel appareil reste connecté sur les deux bandes et continue à fonctionner en 2,4 GHz si le 5 GHz est perdu. Tant que le réseau MLO est actif, tous les réseaux du routeur utilisent 40 MHz en 2,4 GHz et 160 MHz en 5 GHz (canaux 36–64)."
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+ msgstr "Le réseau utilise uniquement WPA3. Modifiez-le uniquement ici : le routeur le construit à partir de ces réglages et le supprime quand MLO est désactivé."
+diff --git a/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
+index e17272094e..69d79973f6 100644
+--- a/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
+@@ -58,8 +58,8 @@ msgstr "desligado"
+ msgid "Wi-Fi 7 MLO"
+ msgstr "Wi-Fi 7 MLO"
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
+-msgstr "Uma rede separada para dispositivos Wi-Fi 7 em 2,4 e 5 GHz ao mesmo tempo (Multi-Link Operation). Esse dispositivo fica conectado pelas duas bandas e continua funcionando em 2,4 GHz se o 5 GHz cair."
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
++msgstr "Uma rede separada para dispositivos Wi-Fi 7 em 2,4 e 5 GHz ao mesmo tempo (Multi-Link Operation). Esse dispositivo fica conectado pelas duas bandas e continua funcionando em 2,4 GHz se o 5 GHz cair. Enquanto a rede MLO está ligada, todas as redes do roteador usam 40 MHz em 2,4 GHz e 160 MHz em 5 GHz (canais 36–64)."
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+ msgstr "A rede usa somente WPA3. Altere-a apenas aqui: o roteador a monta a partir destas configurações e a remove quando o MLO está desligado."
+diff --git a/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+index cc8692deba..a34e42c42d 100644
+--- a/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+@@ -58,8 +58,8 @@ msgstr "выкл."
+ msgid "Wi-Fi 7 MLO"
+ msgstr "Wi-Fi 7 MLO"
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
+-msgstr "Отдельная сеть для устройств с Wi-Fi 7 сразу на 2,4 и 5 ГГц (Multi-Link Operation). Такое устройство подключено через оба диапазона и продолжает работать на 2,4 ГГц, если 5 ГГц пропадёт."
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
++msgstr "Отдельная сеть для устройств с Wi-Fi 7 сразу на 2,4 и 5 ГГц (Multi-Link Operation). Такое устройство подключено через оба диапазона и продолжает работать на 2,4 ГГц, если 5 ГГц пропадёт. Пока сеть MLO включена, все сети роутера работают на 2,4 ГГц на 40 МГц, а на 5 ГГц на 160 МГц (каналы 36–64)."
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+ msgstr "Сеть работает только с WPA3. Меняйте её только здесь: роутер собирает её из этих настроек и удаляет, когда MLO выключено."
+diff --git a/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+index 557de83e71..d4efc8b668 100644
+--- a/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
++++ b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+@@ -56,7 +56,7 @@ msgstr ""
+ msgid "Wi-Fi 7 MLO"
+ msgstr ""
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
+ msgstr ""
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+diff --git a/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
+index 36e8aa4b23..d22d022119 100644
+--- a/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
+@@ -58,8 +58,8 @@ msgstr "вимк."
+ msgid "Wi-Fi 7 MLO"
+ msgstr "Wi-Fi 7 MLO"
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
+-msgstr "Окрема мережа для пристроїв з Wi-Fi 7 одразу на 2,4 і 5 ГГц (Multi-Link Operation). Такий пристрій під'єднаний через обидва діапазони і продовжує працювати на 2,4 ГГц, якщо 5 ГГц зникне."
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
++msgstr "Окрема мережа для пристроїв з Wi-Fi 7 одразу на 2,4 і 5 ГГц (Multi-Link Operation). Такий пристрій під'єднаний через обидва діапазони і продовжує працювати на 2,4 ГГц, якщо 5 ГГц зникне. Поки мережа MLO увімкнена, усі мережі роутера працюють на 2,4 ГГц на 40 МГц, а на 5 ГГц на 160 МГц (канали 36–64)."
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+ msgstr "Мережа працює лише з WPA3. Змінюйте її тільки тут: роутер збирає її з цих налаштувань і видаляє, коли MLO вимкнено."
+diff --git a/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
+index a594c02865..2ef411826d 100644
+--- a/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
+@@ -58,8 +58,8 @@ msgstr "关闭"
+ msgid "Wi-Fi 7 MLO"
+ msgstr "Wi-Fi 7 MLO"
+ 
+-msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops."
+-msgstr "为 Wi-Fi 7 设备同时在 2.4 GHz 和 5 GHz 上提供的独立网络（多链路操作）。此类设备通过两个频段保持连接，5 GHz 断开时仍可在 2.4 GHz 上工作。"
++msgid "A separate network for Wi-Fi 7 devices on 2.4 and 5 GHz at once (Multi-Link Operation). Such a device stays connected over both bands and keeps working on 2.4 GHz if 5 GHz drops. While the MLO network is on, all networks of the router use 40 MHz on 2.4 GHz and 160 MHz on 5 GHz (channels 36-64)."
++msgstr "为 Wi-Fi 7 设备同时在 2.4 GHz 和 5 GHz 上提供的独立网络（多链路操作）。此类设备通过两个频段保持连接，5 GHz 断开时仍可在 2.4 GHz 上工作。MLO 网络开启期间，路由器的所有网络在 2.4 GHz 上使用 40 MHz，在 5 GHz 上使用 160 MHz（信道 36–64）。"
+ 
+ msgid "The network uses WPA3 only. Change it here only: the router rebuilds it from these settings and removes it when MLO is off."
+ msgstr "该网络仅使用 WPA3。请只在此处修改：路由器根据这些设置生成该网络，并在关闭 MLO 时将其删除。"
+diff --git a/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+index 7e02a3bc7b..68ba1e1be9 100755
+--- a/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
++++ b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+@@ -101,11 +101,39 @@ chain pppoe_mss {
+ 	return 0
+ }
+ 
++# Radio settings while MLO is on: 40 MHz on 2.4 GHz even next to other
++# networks (noscan), 160 MHz on 5 GHz where the channel allows it. The
++# previous value of each option is kept in an7552-npu.mlo as
++# saved_<band>_<option> ("-" = unset) and comes back when MLO is off.
++mlo_radio_set() { # <radio> <band> <option> <value>
++	local saved
++
++	config_get saved mlo saved_$2_$3
++	if [ -z "$saved" ]; then
++		saved=$(uci -q get wireless.$1.$3)
++		uci set an7552-npu.mlo.saved_$2_$3="${saved:--}"
++	fi
++	uci set wireless.$1.$3="$4"
++}
++
++mlo_radio_restore() { # <radio> <band> <option>
++	local saved
++
++	config_get saved mlo saved_$2_$3
++	[ -n "$saved" ] || return 0
++	if [ "$saved" = - ]; then
++		uci -q delete wireless.$1.$3
++	else
++		uci set wireless.$1.$3="$saved"
++	fi
++	uci -q delete an7552-npu.mlo.saved_$2_$3
++}
++
+ # Wi-Fi 7 MLO: one WPA3 wifi-iface over every enabled 2.4 and 5 GHz radio.
+ # The section is owned by this script: it is rebuilt from an7552-npu.mlo
+ # and removed when MLO is off. Returns 0 when the wireless config changed.
+ mlo_apply() {
+-	local enabled ssid key network radio radios= n=0 cur new
++	local enabled ssid key network radio radios= radio2= radio5= n=0 on= cur new
+ 
+ 	config_load an7552-npu
+ 	config_get_bool enabled mlo enabled 0
+@@ -114,15 +142,20 @@ mlo_apply() {
+ 	config_get network mlo network lan
+ 
+ 	for radio in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+-		case "$(uci -q get wireless.$radio.band)" in 2g|5g) ;; *) continue;; esac
++		case "$(uci -q get wireless.$radio.band)" in
++		2g) radio2=$radio;;
++		5g) radio5=$radio;;
++		*) continue;;
++		esac
+ 		[ "$(uci -q get wireless.$radio.disabled)" = 1 ] && continue
+ 		radios="$radios $radio"
+ 		n=$((n + 1))
+ 	done
+ 
+-	cur=$(uci -q show wireless.$MLO_IFACE)
++	cur=$(uci -q show wireless.$MLO_IFACE; for radio in $radio2 $radio5; do uci -q show wireless.$radio; done)
+ 	uci -q delete wireless.$MLO_IFACE
+ 	if [ "$enabled" = 1 ] && [ -n "$ssid" ] && [ ${#key} -ge 8 ] && [ $n -ge 2 ]; then
++		on=1
+ 		uci set wireless.$MLO_IFACE=wifi-iface
+ 		for radio in $radios; do
+ 			uci add_list wireless.$MLO_IFACE.device=$radio
+@@ -136,13 +169,33 @@ mlo_apply() {
+ 	elif [ "$enabled" = 1 ]; then
+ 		logger -t an7552-npu "MLO needs a name, a password of 8+ characters and two radios"
+ 	fi
+-	new=$(uci -q show wireless.$MLO_IFACE)
++
++	if [ -n "$on" ]; then
++		if [ -n "$radio2" ]; then
++			mlo_radio_set $radio2 2g htmode EHT40
++			mlo_radio_set $radio2 2g noscan 1
++		fi
++		# 160 MHz only fits channels 36-64 (or auto) in most regions
++		case "$(uci -q get wireless.$radio5.channel)" in
++		''|auto|36|40|44|48|52|56|60|64)
++			[ -n "$radio5" ] && mlo_radio_set $radio5 5g htmode EHT160;;
++		*)
++			logger -t an7552-npu "5 GHz channel $(uci -q get wireless.$radio5.channel) has no 160 MHz, width left as is";;
++		esac
++	else
++		[ -n "$radio2" ] && mlo_radio_restore $radio2 2g htmode
++		[ -n "$radio2" ] && mlo_radio_restore $radio2 2g noscan
++		[ -n "$radio5" ] && mlo_radio_restore $radio5 5g htmode
++	fi
++	uci commit an7552-npu
++
++	new=$(uci -q show wireless.$MLO_IFACE; for radio in $radio2 $radio5; do uci -q show wireless.$radio; done)
+ 	if [ "$cur" = "$new" ]; then
+-		uci revert wireless.$MLO_IFACE
++		uci revert wireless
+ 		return 1
+ 	fi
+ 	uci commit wireless
+-	if [ -n "$new" ]; then
++	if [ -n "$on" ]; then
+ 		logger -t an7552-npu "MLO network $ssid set on$radios"
+ 	else
+ 		logger -t an7552-npu "MLO network removed"
+-- 
+2.47.3
+

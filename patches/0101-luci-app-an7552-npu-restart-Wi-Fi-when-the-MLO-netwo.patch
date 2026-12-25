@@ -1,0 +1,61 @@
+From 7b51875081d8dadf26deacd0b5f0a28b186a4bbb Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pavel@chartmogul.com>
+Date: Fri, 30 Oct 2026 19:58:10 +0000
+Subject: [PATCH 101/162] luci-app-an7552-npu: restart Wi-Fi when the MLO
+ network changes
+
+hostapd replaces a changed MLD BSS in place on wifi reload, and the 2.4 GHz
+link fails with "Link ID 0 already in use": the MLO network stays on 5 GHz
+only and the 2.4 GHz radio goes down with all its networks. Restart Wi-Fi
+with wifi down/up when mlo_apply changed the config.
+---
+ .../network/config/luci-app-an7552-npu/Makefile    |  2 +-
+ .../luci-app-an7552-npu/root/etc/init.d/an7552-npu | 14 +++++++++++---
+ 2 files changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/package/network/config/luci-app-an7552-npu/Makefile b/package/network/config/luci-app-an7552-npu/Makefile
+index 662f36622e..0f19ead518 100644
+--- a/package/network/config/luci-app-an7552-npu/Makefile
++++ b/package/network/config/luci-app-an7552-npu/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=luci-app-an7552-npu
+ PKG_VERSION:=1
+-PKG_RELEASE:=5
++PKG_RELEASE:=6
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ LUCI_TITLE:=LuCI switch for the AN7552 Wi-Fi NPU offload
+diff --git a/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+index a9bb640be8..7e02a3bc7b 100755
+--- a/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
++++ b/package/network/config/luci-app-an7552-npu/root/etc/init.d/an7552-npu
+@@ -158,14 +158,22 @@ start_service() {
+ }
+ 
+ reload_service() {
+-	local wifi_changed=
++	local wifi_changed= mlo_changed=
+ 
+ 	mss_apply && /etc/init.d/firewall reload
+ 	txop_apply && wifi_changed=1
+-	mlo_apply && wifi_changed=1
++	mlo_apply && mlo_changed=1
+ 	# a driver reload restarts Wi-Fi with the new settings anyway
+ 	npu_apply && return 0
+-	[ -n "$wifi_changed" ] && ubus -t 2 list network.wireless >/dev/null 2>&1 && wifi reload
++	ubus -t 2 list network.wireless >/dev/null 2>&1 || return 0
++	# hostapd cannot replace a changed MLD BSS in place: the 2.4 GHz link
++	# fails with "Link ID 0 already in use" and takes that radio down
++	if [ -n "$mlo_changed" ]; then
++		wifi down
++		wifi up
++	elif [ -n "$wifi_changed" ]; then
++		wifi reload
++	fi
+ 	return 0
+ }
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,74 @@
+From 50ef66714da5cfdf56d4e45211120a699f8fd9e4 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabrmail@gmail.com>
+Date: Sun, 8 Nov 2026 19:03:23 +0000
+Subject: [PATCH 116/162] airoha: an7563: Xiaomi BE5000: run Wi-Fi and Ethernet
+ on separate CPUs
+
+The generic packet steering often leaves the Wi-Fi NAPI threads on the
+same core as the Ethernet ones, so both halves of a bridged, routed or
+tunnelled flow compete for one CPU. A platform packet-steering script
+runs the generic one and then pins the Wi-Fi NAPI threads, the mt76 TX
+worker and Wi-Fi RPS to CPU1 and the Ethernet NAPI threads and RPS to
+CPU0.
+
+Measured from a Wi-Fi 7 laptop at 160 MHz, three rounds each:
+- AmneziaWG download: 147-197 -> 224-274 Mbit/s (NPU on),
+  159-234 -> 223-264 Mbit/s (NPU off)
+- Wi-Fi to LAN without VPN, NPU off: 748-787 -> 861-881 Mbit/s up,
+  516-953 -> 1063-1101 Mbit/s down; NPU on unchanged or better
+---
+ .../usr/libexec/platform/packet-steering.sh   | 42 +++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+ create mode 100755 target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh
+
+diff --git a/target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh b/target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh
+new file mode 100755
+index 0000000000..dd339811cd
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh
+@@ -0,0 +1,42 @@
++#!/bin/sh
++# Xiaomi BE5000: spread receive processing over both CPUs.
++#
++# The generic script puts the Wi-Fi and Ethernet NAPI threads wherever its
++# load estimate lands, often on the same core. Here Wi-Fi (NAPI threads,
++# the mt76 TX worker and RPS of the Wi-Fi interfaces) runs on CPU1 and
++# Ethernet (NAPI threads and RPS of eth0/eth1) on CPU0, so both halves of a
++# bridged, routed or tunnelled flow are processed in parallel.
++#
++# $1 is network.globals.packet_steering; 0 keeps steering disabled.
++
++generic=/usr/libexec/network/packet-steering.uc
++
++case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
++xiaomi,be5000) ;;
++*) exec "$generic" "$@" ;;
++esac
++
++[ "$1" = 0 ] && exec "$generic" 0
++
++# defaults for every other device first
++"$generic" "$@" >/dev/null 2>&1
++
++for p in /proc/[0-9]*; do
++	{ read -r comm < "$p/comm"; } 2>/dev/null || continue
++	case "$comm" in
++	napi/phy*|mt76-tx*) taskset -p 2 "${p#/proc/}" >/dev/null 2>&1 ;;
++	napi/qdma*) taskset -p 1 "${p#/proc/}" >/dev/null 2>&1 ;;
++	esac
++done
++
++for d in /sys/class/net/*; do
++	q="$d/queues/rx-0/rps_cpus"
++	[ -w "$q" ] || continue
++
++	case "${d##*/}" in
++	eth0|eth1) echo 1 > "$q" ;;
++	*) [ -e "$d/phy80211" ] && echo 2 > "$q" ;;
++	esac
++done
++
++exit 0
+-- 
+2.47.3
+

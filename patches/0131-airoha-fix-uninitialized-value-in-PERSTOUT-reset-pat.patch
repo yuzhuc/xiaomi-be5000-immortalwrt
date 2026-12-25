@@ -1,0 +1,61 @@
+From 1fad29350b56fa582d62e68b0cb2d0f3af5ee610 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Paulo=20Jos=C3=A9=20Rolim=20Braga=20Filho?=
+ <paulojjj@gmail.com>
+Date: Mon, 16 Nov 2026 03:15:10 -0300
+Subject: [PATCH 131/162] airoha: fix uninitialized value in PERSTOUT reset
+ patch
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The OpenWrt backport of "clk: en7523: add support for dedicated PCIe
+PERSTOUT reset" (609-02) is rebased on the regmap conversion of the
+driver. In en7523_reset_update() the readl() of the upstream version is
+gone, but the reset bit is still ORed into the (now uninitialized) local
+variable:
+
+        u32 val;
+        ...
+        val |= assert ? BIT(id % RST_NR_PER_BANK) : 0;
+
+regmap_update_bits() masks the value to the bit of the reset line, so no
+other line is touched, but whenever the stale stack value has that bit
+set a deassert becomes an assert (or the opposite on the inverted PCIC
+lines). Whether it happens depends only on the kernel build.
+
+On AN7563 (Xiaomi BE5000) this left EN7581_FE_QDMA_RST asserted after
+airoha_eth released it on some builds (SCU REG_RST_CTRL1 = 0x4; e.g. a
+full-kmods config, or just CONFIG_ATA=m on top of a minimal one). The
+QDMA kept serving the CPU rings, but frames the PPE forwarded through it
+(PSE_QOS) were never accepted: offloaded flows on that path were
+dropped and the PSE leaked its pages until reboot. With this fix
+REG_RST_CTRL1 reads 0x0 and the same builds forward 100% of the frames.
+
+Assign the value instead of ORing it, as the upstream version does with
+the readl() result.
+
+Fixes: 7d56183d903f ("airoha: replace PCIe x2-mode patch with new pending version")
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+ ...clk-en7523-add-support-for-dedicated-PCIe-PERSTOUT-r.patch | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/target/linux/airoha/patches-6.18/609-02-clk-en7523-add-support-for-dedicated-PCIe-PERSTOUT-r.patch b/target/linux/airoha/patches-6.18/609-02-clk-en7523-add-support-for-dedicated-PCIe-PERSTOUT-r.patch
+index 28ab2c007e..da3e843fa0 100644
+--- a/target/linux/airoha/patches-6.18/609-02-clk-en7523-add-support-for-dedicated-PCIe-PERSTOUT-r.patch
++++ b/target/linux/airoha/patches-6.18/609-02-clk-en7523-add-support-for-dedicated-PCIe-PERSTOUT-r.patch
+@@ -71,9 +71,9 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+ +
+ +	/* For PCIC reset logic is inverted, 0:assert 1:deassert*/
+ +	if (addr == REG_NP_SCU_PCIC)
+-+		val |= assert ? 0 : BIT(id % RST_NR_PER_BANK);
+++		val = assert ? 0 : BIT(id % RST_NR_PER_BANK);
+ +	else
+-+		val |= assert ? BIT(id % RST_NR_PER_BANK) : 0;
+++		val = assert ? BIT(id % RST_NR_PER_BANK) : 0;
+  
+  	regmap_update_bits(rst_data->map, addr, BIT(id % RST_NR_PER_BANK),
+ -			   assert ? BIT(id % RST_NR_PER_BANK) : 0);
+-- 
+2.47.3
+

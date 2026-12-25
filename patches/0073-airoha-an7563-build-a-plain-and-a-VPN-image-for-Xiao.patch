@@ -1,0 +1,74 @@
+From b95ec489fa06fd59e708ac83711fb2663d6cb36f Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 20:48:00 +0000
+Subject: [PATCH 073/162] airoha: an7563: build a plain and a VPN image for
+ Xiaomi BE5000
+
+xiaomi_be5000 keeps the base set plus the NPU switch. xiaomi_be5000-full
+adds AmneziaWG, the Amnezia Xray, zapret, https-dns-proxy and pbr with
+their LuCI pages. Both report the same board, so either upgrades to the
+other with sysupgrade.
+
+https-dns-proxy takes over the DNS of the LAN as soon as it starts, so
+the VPN image ships it stopped, once.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../etc/uci-defaults/12_xiaomi-be5000-doh-off   | 12 ++++++++++++
+ target/linux/airoha/image/an7563.mk             | 17 +++++++++++++----
+ 2 files changed, 25 insertions(+), 4 deletions(-)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/12_xiaomi-be5000-doh-off
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/12_xiaomi-be5000-doh-off b/target/linux/airoha/an7563/base-files/etc/uci-defaults/12_xiaomi-be5000-doh-off
+new file mode 100644
+index 0000000000..f33707d895
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/12_xiaomi-be5000-doh-off
+@@ -0,0 +1,12 @@
++. /lib/functions.sh
++
++# https-dns-proxy takes over the DNS of the LAN as soon as it starts. Ship it
++# stopped: the owner turns it on in LuCI. Only once, so that later upgrades
++# keep the choice (sysupgrade carries disabled services over by itself).
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++[ -x /etc/init.d/https-dns-proxy ] || exit 0
++[ "$(uci -q get https-dns-proxy.config.be5000_shipped_off)" = 1 ] && exit 0
++/etc/init.d/https-dns-proxy disable
++uci set https-dns-proxy.config.be5000_shipped_off=1
++uci commit https-dns-proxy
++exit 0
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index a7a9527961..db48f45121 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -23,10 +23,7 @@ define Device/xiaomi_be5000
+   DEVICE_DTS := an7563-xiaomi-be5000
+   DEVICE_PACKAGES := an7552-npu-firmware kmod-phy-airoha-en8811h \
+ 	kmod-mt7996e kmod-mt7992-23-firmware wpad-mbedtls iw nand-utils \
+-	kmod-amneziawg amneziawg-tools luci-proto-amneziawg \
+-	luci-i18n-amneziawg-ru zapret luci-app-zapret \
+-	https-dns-proxy luci-app-https-dns-proxy luci-i18n-https-dns-proxy-ru \
+-	pbr luci-app-pbr luci-i18n-pbr-ru amnezia-xray-core
++	luci-app-an7552-npu luci-i18n-an7552-npu-ru
+   KERNEL_LOADADDR := 0x80088000
+   IMAGE_SIZE := 24576k
+   IMAGE/sysupgrade.bin := append-kernel | pad-to 128k | append-rootfs | \
+@@ -35,3 +32,15 @@ define Device/xiaomi_be5000
+   ARTIFACTS := u-boot.bin
+ endef
+ TARGET_DEVICES += xiaomi_be5000
++
++define Device/xiaomi_be5000-full
++  $(Device/xiaomi_be5000)
++  DEVICE_VARIANT := (VPN)
++  DEVICE_PACKAGES += kmod-amneziawg amneziawg-tools luci-proto-amneziawg \
++	luci-i18n-amneziawg-ru zapret luci-app-zapret \
++	https-dns-proxy luci-app-https-dns-proxy luci-i18n-https-dns-proxy-ru \
++	pbr luci-app-pbr luci-i18n-pbr-ru amnezia-xray-core
++  SUPPORTED_DEVICES := xiaomi,be5000
++  ARTIFACTS :=
++endef
++TARGET_DEVICES += xiaomi_be5000-full
+-- 
+2.47.3
+

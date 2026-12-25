@@ -1,0 +1,116 @@
+From a7c13bbb74560919bf99dd7de30209ee3f2c5935 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Fri, 4 Dec 2026 23:12:24 +0000
+Subject: [PATCH 159/162] airoha: an7563: name the BE5000 LAN ports after the
+ numbers on the case
+
+The ports were named after the switch ports, which run against the
+numbers printed on the case: a cable in the port marked "1" came up as
+lan3.
+
+Swap the labels of switch ports 1 and 3, so lan1 is the port marked "1"
+and lan3 the one marked "3". The 2.5G port, marked "4", stays eth1.
+
+A network config kept over a sysupgrade still has the old names, so a
+uci-defaults script swaps lan1 and lan3 in its device references once
+(device, ifname, name, ports, with VLAN and tagging suffixes) and leaves
+a marker in network.globals. A bridge with both ports, as in the default
+config, is not touched. Other configs that name a port (firewall, sqm)
+are not migrated.
+---
+ .../16_xiaomi-be5000-lan-port-names           | 59 +++++++++++++++++++
+ .../linux/airoha/dts/an7563-xiaomi-be5000.dts |  5 +-
+ 2 files changed, 62 insertions(+), 2 deletions(-)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/16_xiaomi-be5000-lan-port-names
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/16_xiaomi-be5000-lan-port-names b/target/linux/airoha/an7563/base-files/etc/uci-defaults/16_xiaomi-be5000-lan-port-names
+new file mode 100644
+index 0000000000..42870039ba
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/16_xiaomi-be5000-lan-port-names
+@@ -0,0 +1,59 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++# The LAN ports are named after the numbers on the case: lan1 is the port
++# marked "1" (switch port 3), lan3 the one marked "3" (switch port 1).
++# Images up to 20261201 named them after the switch ports, the other way
++# round. A network config kept from such an image has lan1 and lan3
++# swapped here, once, so that every setting stays on the same physical
++# port. A bridge that holds both ports is left as it is.
++
++. /lib/functions.sh
++
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++[ "$(uci -q get network.globals.be5000_lan_labels)" = 1 ] && exit 0
++
++# lan1 <-> lan3 in a list of device names; keeps ".VID" and ":t" suffixes
++swap_words() {
++	local w out=
++
++	for w in $1; do
++		case "$w" in
++		lan1|lan1[.:]*) w="lan3${w#lan1}" ;;
++		lan3|lan3[.:]*) w="lan1${w#lan3}" ;;
++		esac
++		out="${out:+$out }$w"
++	done
++	echo "$out"
++}
++
++sorted() {
++	echo "$1" | tr ' ' '\n' | sort
++}
++
++fix_section() {
++	local s="$1" opt old new w
++
++	for opt in device ifname name ports; do
++		config_get old "$s" "$opt"
++		[ -n "$old" ] || continue
++		new="$(swap_words "$old")"
++		[ "$(sorted "$old")" = "$(sorted "$new")" ] && continue
++		if [ "$opt" = ports ]; then
++			uci -q delete "network.$s.ports"
++			for w in $new; do
++				uci add_list "network.$s.ports=$w"
++			done
++		else
++			uci set "network.$s.$opt=$new"
++		fi
++	done
++}
++
++config_load network
++config_foreach fix_section
++
++uci -q get network.globals >/dev/null || uci set network.globals=globals
++uci set network.globals.be5000_lan_labels=1
++uci commit network
++
++exit 0
+diff --git a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+index c67db919e6..370396f720 100644
+--- a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
++++ b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+@@ -255,8 +255,9 @@
+ 	status = "okay";
+ };
+ 
++/* The numbers on the case run against the switch ports: "1" is port 3 */
+ &gsw_port1 {
+-	label = "lan1";
++	label = "lan3";
+ 	status = "okay";
+ };
+ 
+@@ -266,6 +267,6 @@
+ };
+ 
+ &gsw_port3 {
+-	label = "lan3";
++	label = "lan1";
+ 	status = "okay";
+ };
+-- 
+2.47.3
+

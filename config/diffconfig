@@ -1,0 +1,229 @@
+CONFIG_TARGET_airoha=y
+CONFIG_TARGET_airoha_an7563=y
+CONFIG_TARGET_MULTI_PROFILE=y
+CONFIG_TARGET_DEVICE_airoha_an7563_DEVICE_xiaomi_be5000=y
+CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7563_DEVICE_xiaomi_be5000=""
+CONFIG_TARGET_DEVICE_airoha_an7563_DEVICE_xiaomi_be5000-full=y
+CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7563_DEVICE_xiaomi_be5000-full=""
+CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+CONFIG_BIND_ENABLE_DOH=y
+# CONFIG_BPF_TOOLCHAIN_BUILD_LLVM is not set
+CONFIG_BPF_TOOLCHAIN_HOST=y
+CONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"
+CONFIG_CCACHE=y
+CONFIG_LIBNCURSES_TERMINFO=""
+CONFIG_LUCI_LANG_ru=y
+# CONFIG_PACKAGE_accel-support is not set
+CONFIG_PACKAGE_airoha-en8811h-firmware=y
+CONFIG_PACKAGE_an7552-npu-firmware=y
+# CONFIG_PACKAGE_audio-support is not set
+CONFIG_PACKAGE_bash=m
+CONFIG_PACKAGE_bind-dig=m
+CONFIG_PACKAGE_bind-libs=m
+CONFIG_PACKAGE_bridger=y
+CONFIG_PACKAGE_byedpi=m
+CONFIG_PACKAGE_cgi-io=y
+CONFIG_PACKAGE_chinadns-ng=m
+CONFIG_PACKAGE_coreutils=y
+CONFIG_PACKAGE_coreutils-base64=m
+CONFIG_PACKAGE_coreutils-nohup=m
+CONFIG_PACKAGE_coreutils-sleep=y
+CONFIG_PACKAGE_coreutils-sort=y
+CONFIG_PACKAGE_curl=y
+CONFIG_PACKAGE_dns2socks=m
+# CONFIG_PACKAGE_dvb-support is not set
+CONFIG_PACKAGE_ethtool=y
+CONFIG_PACKAGE_geoview=m
+CONFIG_PACKAGE_gzip=y
+# CONFIG_PACKAGE_hidraw-support is not set
+CONFIG_PACKAGE_hostapd-common=y
+# CONFIG_PACKAGE_input-support is not set
+CONFIG_PACKAGE_ip-full=y
+CONFIG_PACKAGE_ip-tiny=m
+CONFIG_PACKAGE_iperf3=y
+CONFIG_PACKAGE_ipt2socks=m
+CONFIG_PACKAGE_iw=y
+CONFIG_PACKAGE_jq=m
+CONFIG_PACKAGE_kmod-cfg80211=y
+CONFIG_PACKAGE_kmod-crypto-aead=y
+CONFIG_PACKAGE_kmod-crypto-ccm=y
+CONFIG_PACKAGE_kmod-crypto-cmac=y
+CONFIG_PACKAGE_kmod-crypto-ctr=y
+CONFIG_PACKAGE_kmod-crypto-gcm=y
+CONFIG_PACKAGE_kmod-crypto-geniv=y
+CONFIG_PACKAGE_kmod-crypto-gf128=y
+CONFIG_PACKAGE_kmod-crypto-ghash=y
+CONFIG_PACKAGE_kmod-crypto-hash=y
+CONFIG_PACKAGE_kmod-crypto-hmac=y
+CONFIG_PACKAGE_kmod-crypto-kpp=y
+CONFIG_PACKAGE_kmod-crypto-manager=y
+CONFIG_PACKAGE_kmod-crypto-null=y
+CONFIG_PACKAGE_kmod-crypto-rng=y
+CONFIG_PACKAGE_kmod-crypto-seqiv=y
+CONFIG_PACKAGE_kmod-crypto-sha3=y
+CONFIG_PACKAGE_kmod-crypto-sha512=y
+CONFIG_PACKAGE_kmod-hwmon-core=y
+CONFIG_PACKAGE_kmod-i2c-core=y
+CONFIG_PACKAGE_kmod-libphy=y
+CONFIG_PACKAGE_kmod-mac80211=y
+CONFIG_PACKAGE_kmod-mt76-connac=y
+CONFIG_PACKAGE_kmod-mt76-core=y
+CONFIG_PACKAGE_kmod-mt7992-23-firmware=y
+CONFIG_PACKAGE_kmod-mt7996e=y
+CONFIG_PACKAGE_kmod-netconsole=y
+CONFIG_PACKAGE_kmod-nfnetlink-queue=y
+CONFIG_PACKAGE_kmod-nft-queue=y
+CONFIG_PACKAGE_kmod-phy-airoha-en8811h=y
+CONFIG_PACKAGE_kmod-sched-act-vlan=y
+CONFIG_PACKAGE_kmod-sched-bpf=y
+CONFIG_PACKAGE_kmod-sched-core=y
+CONFIG_PACKAGE_kmod-sched-flower=y
+# CONFIG_PACKAGE_kvm-support is not set
+CONFIG_PACKAGE_libatomic=y
+CONFIG_PACKAGE_libbpf=y
+CONFIG_PACKAGE_libcap=y
+CONFIG_PACKAGE_libcares=y
+CONFIG_PACKAGE_libcurl=y
+CONFIG_PACKAGE_libelf=y
+CONFIG_PACKAGE_libev=y
+CONFIG_PACKAGE_libiperf3=y
+CONFIG_PACKAGE_libiwinfo=y
+CONFIG_PACKAGE_libiwinfo-data=y
+CONFIG_PACKAGE_libkmod=y
+CONFIG_PACKAGE_liblua=m
+CONFIG_PACKAGE_liblucihttp=y
+CONFIG_PACKAGE_liblucihttp-lua=m
+CONFIG_PACKAGE_liblucihttp-ucode=y
+CONFIG_PACKAGE_libncurses=m
+CONFIG_PACKAGE_libnetfilter-queue=y
+CONFIG_PACKAGE_libnfnetlink=y
+CONFIG_PACKAGE_libnghttp2=y
+CONFIG_PACKAGE_libpci=y
+CONFIG_PACKAGE_libpthread=y
+CONFIG_PACKAGE_libreadline=m
+CONFIG_PACKAGE_libruby=m
+CONFIG_PACKAGE_libubus-lua=m
+CONFIG_PACKAGE_libuci-lua=m
+CONFIG_PACKAGE_liburcu=m
+CONFIG_PACKAGE_libuv=m
+CONFIG_PACKAGE_libxtables=y
+CONFIG_PACKAGE_libyaml=m
+CONFIG_PACKAGE_lua=m
+CONFIG_PACKAGE_luci=y
+CONFIG_PACKAGE_luci-app-an7552-npu=y
+CONFIG_PACKAGE_luci-app-be5000-temp=y
+CONFIG_PACKAGE_luci-app-firewall=y
+CONFIG_PACKAGE_luci-app-homeproxy=m
+CONFIG_PACKAGE_luci-app-nikki=m
+CONFIG_PACKAGE_luci-app-openclash=m
+CONFIG_PACKAGE_luci-app-package-manager=y
+CONFIG_PACKAGE_luci-app-passwall=m
+CONFIG_PACKAGE_luci-app-passwall2=m
+CONFIG_PACKAGE_luci-app-passwall2_Nftables_Transparent_Proxy=y
+CONFIG_PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy=y
+CONFIG_PACKAGE_luci-app-podkop=m
+CONFIG_PACKAGE_luci-app-v2raya=m
+CONFIG_PACKAGE_luci-app-youtubeUnblock=m
+CONFIG_PACKAGE_luci-base=y
+CONFIG_PACKAGE_luci-compat=m
+CONFIG_PACKAGE_luci-i18n-an7552-npu-ru=y
+CONFIG_PACKAGE_luci-i18n-base-ru=y
+CONFIG_PACKAGE_luci-i18n-be5000-temp-ru=y
+CONFIG_PACKAGE_luci-i18n-firewall-ru=y
+CONFIG_PACKAGE_luci-i18n-nikki-ru=m
+CONFIG_PACKAGE_luci-i18n-package-manager-ru=y
+CONFIG_PACKAGE_luci-i18n-passwall2-ru=m
+CONFIG_PACKAGE_luci-i18n-podkop-ru=m
+CONFIG_PACKAGE_luci-i18n-v2raya-ru=m
+CONFIG_PACKAGE_luci-lib-base=m
+CONFIG_PACKAGE_luci-lib-ip=m
+CONFIG_PACKAGE_luci-lib-jsonc=m
+CONFIG_PACKAGE_luci-lib-nixio=m
+CONFIG_PACKAGE_luci-lib-uqr=y
+CONFIG_PACKAGE_luci-light=y
+CONFIG_PACKAGE_luci-lua-runtime=m
+CONFIG_PACKAGE_luci-mod-admin-full=y
+CONFIG_PACKAGE_luci-mod-network=y
+CONFIG_PACKAGE_luci-mod-status=y
+CONFIG_PACKAGE_luci-mod-system=y
+CONFIG_PACKAGE_luci-proto-ipv6=y
+CONFIG_PACKAGE_luci-proto-ppp=y
+CONFIG_PACKAGE_luci-theme-bootstrap=y
+CONFIG_PACKAGE_lyaml=m
+CONFIG_PACKAGE_microsocks=m
+CONFIG_PACKAGE_mihomo-meta=m
+CONFIG_PACKAGE_nand-utils=y
+CONFIG_PACKAGE_nikki=m
+CONFIG_PACKAGE_pciids=y
+CONFIG_PACKAGE_pciutils=y
+CONFIG_PACKAGE_podkop=m
+# CONFIG_PACKAGE_printer-support is not set
+CONFIG_PACKAGE_resolveip=y
+CONFIG_PACKAGE_rpcd=y
+CONFIG_PACKAGE_rpcd-mod-file=y
+CONFIG_PACKAGE_rpcd-mod-iwinfo=y
+CONFIG_PACKAGE_rpcd-mod-luci=y
+CONFIG_PACKAGE_rpcd-mod-rrdns=y
+CONFIG_PACKAGE_rpcd-mod-ucode=y
+CONFIG_PACKAGE_ruby=m
+CONFIG_PACKAGE_ruby-bigdecimal=m
+CONFIG_PACKAGE_ruby-date=m
+CONFIG_PACKAGE_ruby-digest=m
+CONFIG_PACKAGE_ruby-enc=m
+CONFIG_PACKAGE_ruby-pstore=m
+CONFIG_PACKAGE_ruby-psych=m
+CONFIG_PACKAGE_ruby-stringio=m
+CONFIG_PACKAGE_ruby-yaml=m
+# CONFIG_PACKAGE_scanner-support is not set
+CONFIG_PACKAGE_sing-box=m
+CONFIG_PACKAGE_tc-full=y
+# CONFIG_PACKAGE_tc-tiny is not set
+CONFIG_PACKAGE_tcping=m
+CONFIG_PACKAGE_terminfo=m
+CONFIG_PACKAGE_ucode-mod-html=y
+CONFIG_PACKAGE_ucode-mod-log=y
+CONFIG_PACKAGE_ucode-mod-lua=m
+CONFIG_PACKAGE_ucode-mod-nl80211=y
+CONFIG_PACKAGE_ucode-mod-rtnl=y
+CONFIG_PACKAGE_uhttpd=y
+CONFIG_PACKAGE_uhttpd-mod-ubus=y
+CONFIG_PACKAGE_unzip=m
+CONFIG_PACKAGE_v2ray-geoip=m
+CONFIG_PACKAGE_v2ray-geosite=m
+CONFIG_PACKAGE_v2raya=m
+# CONFIG_PACKAGE_video-support is not set
+CONFIG_PACKAGE_wifi-scripts=y
+CONFIG_PACKAGE_wireless-regdb=y
+CONFIG_PACKAGE_wpad-mbedtls=y
+CONFIG_PACKAGE_youtubeUnblock=m
+CONFIG_PACKAGE_yq=m
+CONFIG_SINGBOX_WITH_CLASH_API=y
+CONFIG_SINGBOX_WITH_GVISOR=y
+CONFIG_SINGBOX_WITH_QUIC=y
+CONFIG_SINGBOX_WITH_TAILSCALE=y
+CONFIG_SINGBOX_WITH_UTLS=y
+CONFIG_SINGBOX_WITH_WIREGUARD=y
+CONFIG_USE_LLVM_HOST=y
+# CONFIG_PACKAGE_haproxy is not set
+# CONFIG_PACKAGE_libltdl is not set
+# CONFIG_PACKAGE_liblua5.4 is not set
+# CONFIG_PACKAGE_libsodium is not set
+# CONFIG_PACKAGE_libudns is not set
+# CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Haproxy is not set
+# CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_ShadowsocksR_Libev_Client is not set
+# CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Simple_Obfs is not set
+# CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_V2ray_Plugin is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Haproxy is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ShadowsocksR_Libev_Client is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Simple_Obfs is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SmartDNS is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Plugin is not set
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray is not set
+# CONFIG_PACKAGE_shadowsocksr-libev-ssr-local is not set
+# CONFIG_PACKAGE_shadowsocksr-libev-ssr-redir is not set
+# CONFIG_PACKAGE_simple-obfs-client is not set
+# CONFIG_PACKAGE_smartdns is not set
+# CONFIG_PACKAGE_v2ray-plugin is not set
+# CONFIG_PACKAGE_xray-core is not set

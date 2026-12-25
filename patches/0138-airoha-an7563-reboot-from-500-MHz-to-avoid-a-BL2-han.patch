@@ -1,0 +1,55 @@
+From 980f380b97f7c85e119784d832260f6124308e0b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Paulo=20Jos=C3=A9=20Rolim=20Braga=20Filho?=
+ <paulojjj@gmail.com>
+Date: Sat, 28 Nov 2026 20:02:05 +0000
+Subject: [PATCH 138/162] airoha: an7563: reboot from 500 MHz to avoid a BL2
+ hang
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+About one warm reboot in five to ten (sysupgrade, reboot -f) stopped in
+the stock BL2 right after "HWCONF is 1f", before the DRAM init, with
+all LEDs off until a power cycle.
+
+A reboot is a warm reset (PSCI SYSTEM_RESET) that does not restore the
+CPU clock, and BL2 reprograms the CPU mux/ARMPLL before the DRAM init.
+Starting from some operating points (e.g. 750 MHz) it hangs there. The
+OPP table had no opp-suspend, so cpufreq_suspend() at the start of
+device_shutdown() left the CPUs at whatever OPP the governor had chosen.
+
+Mark the 500 MHz OPP as opp-suspend, so cpufreq-dt moves the CPUs there
+on every orderly reboot.
+
+With the CPU pinned at 750 MHz, a plain reboot hung 8 times in 15
+without this change and 0 times in 20 with it; 0 hangs in 200 reboots
+with it (60 sysupgrade, 120 reboot -f).
+
+Link: https://github.com/pabragin/xiaomi-be5000-openwrt/issues/13
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+ target/linux/airoha/dts/an7563.dtsi | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/target/linux/airoha/dts/an7563.dtsi b/target/linux/airoha/dts/an7563.dtsi
+index f509e876a3..d76b424684 100644
+--- a/target/linux/airoha/dts/an7563.dtsi
++++ b/target/linux/airoha/dts/an7563.dtsi
+@@ -121,6 +121,14 @@
+ 			opp-hz = /bits/ 64 <500000000>;
+ 			clock-latency-ns = <100000>;
+ 			required-opps = <&smcc_opp0>;
++			/*
++			 * A warm reset (PSCI SYSTEM_RESET) does not restore the CPU
++			 * clock, and the stock BL2 reprograms the CPU mux/ARMPLL before
++			 * the DRAM init: starting from some OPPs (e.g. 750 MHz) it hangs.
++			 * cpufreq_suspend() in device_shutdown() moves the CPUs here
++			 * on every orderly reboot.
++			 */
++			opp-suspend;
+ 		};
+ 
+ 		opp-550000000 {
+-- 
+2.47.3
+

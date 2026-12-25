@@ -1,0 +1,304 @@
+From 382d5718fc823dda054914ed3e125ab98aad96fc Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 24 Oct 2026 16:08:30 +0000
+Subject: [PATCH 093/162] luci-app-amneziawg-menu: Services -> AmneziaWG
+
+AmneziaWG has no menu of its own in LuCI: it is an interface protocol.
+Add Services -> AmneziaWG with the list of AmneziaWG interfaces, links to
+their settings and status, the steps to import a client .conf and a
+button that creates the next free awgN interface in the wan zone.
+---
+ .../config/luci-app-amneziawg-menu/Makefile   |  17 +++
+ .../resources/view/amneziawg-menu/overview.js | 109 ++++++++++++++++++
+ .../po/ru/amneziawg-menu.po                   |  46 ++++++++
+ .../po/templates/amneziawg-menu.pot           |  45 ++++++++
+ .../luci/menu.d/luci-app-amneziawg-menu.json  |  13 +++
+ .../rpcd/acl.d/luci-app-amneziawg-menu.json   |  11 ++
+ 6 files changed, 241 insertions(+)
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/Makefile
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/templates/amneziawg-menu.pot
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/root/usr/share/luci/menu.d/luci-app-amneziawg-menu.json
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/root/usr/share/rpcd/acl.d/luci-app-amneziawg-menu.json
+
+diff --git a/package/network/config/luci-app-amneziawg-menu/Makefile b/package/network/config/luci-app-amneziawg-menu/Makefile
+new file mode 100644
+index 0000000000..9c3a9da575
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/Makefile
+@@ -0,0 +1,17 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++include $(TOPDIR)/rules.mk
++
++PKG_NAME:=luci-app-amneziawg-menu
++PKG_VERSION:=1
++PKG_RELEASE:=1
++PKG_LICENSE:=GPL-2.0-only
++
++LUCI_TITLE:=LuCI menu entry for AmneziaWG
++LUCI_DESCRIPTION:=Services → AmneziaWG: lists the AmneziaWG interfaces and creates a new one
++LUCI_DEPENDS:=+luci-base +luci-proto-amneziawg
++LUCI_PKGARCH:=all
++
++include $(TOPDIR)/feeds/luci/luci.mk
++
++# call BuildPackage - OpenWrt buildroot signature
+diff --git a/package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js b/package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js
+new file mode 100644
+index 0000000000..a44f60ba3e
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js
+@@ -0,0 +1,109 @@
++'use strict';
++'require view';
++'require uci';
++'require ui';
++
++function awgInterfaces() {
++	return uci.sections('network', 'interface').filter(function(s) {
++		return s.proto == 'amneziawg';
++	});
++}
++
++function zoneOf(name) {
++	var zone = uci.sections('firewall', 'zone').filter(function(z) {
++		return L.toArray(z.network).indexOf(name) > -1;
++	})[0];
++
++	return zone ? zone.name : null;
++}
++
++function freeName() {
++	for (var i = 0; ; i++)
++		if (!uci.get('network', 'awg' + i))
++			return 'awg' + i;
++}
++
++return view.extend({
++	load: function() {
++		return Promise.all([ uci.load('network'), uci.load('firewall') ]);
++	},
++
++	handleCreate: function(name) {
++		var wan = uci.sections('firewall', 'zone').filter(function(z) {
++			return z.name == 'wan';
++		})[0];
++
++		uci.add('network', 'interface', name);
++		uci.set('network', name, 'proto', 'amneziawg');
++
++		if (wan) {
++			var nets = L.toArray(wan.network);
++
++			if (nets.indexOf(name) < 0)
++				uci.set('firewall', wan['.name'], 'network', nets.concat([ name ]));
++		}
++
++		return uci.save().then(function() {
++			window.location.href = L.url('admin/network/network');
++		});
++	},
++
++	render: function() {
++		var ifaces = awgInterfaces(),
++		    name = freeName(),
++		    rows = ifaces.map(function(s) {
++			var peers = uci.sections('network', 'amneziawg_' + s['.name']),
++			    hosts = peers.map(function(p) {
++				return p.endpoint_host ? p.endpoint_host + (p.endpoint_port ? ':' + p.endpoint_port : '') : null;
++			}).filter(function(h) { return h; });
++
++			return E('tr', { 'class': 'tr' }, [
++				E('td', { 'class': 'td' }, E('strong', s['.name'])),
++				E('td', { 'class': 'td' }, s.disabled == '1' ? _('Disabled') : _('Enabled')),
++				E('td', { 'class': 'td' }, String(peers.length)),
++				E('td', { 'class': 'td' }, hosts.join(', ') || '—'),
++				E('td', { 'class': 'td' }, zoneOf(s['.name']) || _('none'))
++			]);
++		});
++
++		var list = rows.length ? E('table', { 'class': 'table' }, [
++			E('tr', { 'class': 'tr table-titles' }, [
++				E('th', { 'class': 'th' }, _('Interface')),
++				E('th', { 'class': 'th' }, _('State')),
++				E('th', { 'class': 'th' }, _('Peers')),
++				E('th', { 'class': 'th' }, _('Server')),
++				E('th', { 'class': 'th' }, _('Firewall zone'))
++			])
++		].concat(rows)) : E('p', E('em', _('There are no AmneziaWG interfaces yet.')));
++
++		return E('div', { 'class': 'cbi-map' }, [
++			E('h2', _('AmneziaWG')),
++			E('div', { 'class': 'cbi-map-descr' }, _('AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG.')),
++			E('div', { 'class': 'cbi-section' }, [
++				list,
++				E('div', { 'class': 'right' }, [
++					E('a', { 'class': 'btn', 'href': L.url('admin/status/amneziawg') }, _('Status')), ' ',
++					E('a', { 'class': 'btn', 'href': L.url('admin/network/network') }, _('Interfaces'))
++				])
++			]),
++			E('div', { 'class': 'cbi-section' }, [
++				E('h3', _('New client')),
++				E('ol', [
++					E('li', _('Create the interface: %s appears in Network → Interfaces, in the wan firewall zone.').format(name)),
++					E('li', _('Click Edit next to %s.').format(name)),
++					E('li', _('On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings.')),
++					E('li', _('On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel.')),
++					E('li', _('Click Save & Apply.'))
++				]),
++				E('div', { 'class': 'right' }, E('button', {
++					'class': 'btn cbi-button-add',
++					'click': ui.createHandlerFn(this, 'handleCreate', name)
++				}, _('Create interface %s').format(name)))
++			])
++		]);
++	},
++
++	handleSaveApply: null,
++	handleSave: null,
++	handleReset: null
++});
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po
+new file mode 100644
+index 0000000000..2e1e3eaa45
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po
+@@ -0,0 +1,46 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: ru\n"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr "AmneziaWG настраивается как сетевой интерфейс. Его настройки — в «Сеть → Интерфейсы», рукопожатия и трафик — в «Статус → AmneziaWG»."
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr "Интерфейсов AmneziaWG пока нет."
++
++msgid "State"
++msgstr "Состояние"
++
++msgid "Peers"
++msgstr "Пиры"
++
++msgid "Server"
++msgstr "Сервер"
++
++msgid "Firewall zone"
++msgstr "Зона межсетевого экрана"
++
++msgid "none"
++msgstr "нет"
++
++msgid "New client"
++msgstr "Новый клиент"
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr "Создайте интерфейс: %s появится в «Сеть → Интерфейсы», в зоне межсетевого экрана wan."
++
++msgid "Click Edit next to %s."
++msgstr "Нажмите «Изменить» у %s."
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr "На вкладке «Основные настройки» нажмите Load configuration…, выберите файл .conf (в приложении AmneziaVPN: поделитесь подключением в формате AmneziaWG native format) и нажмите Import settings."
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr "На вкладке Peers откройте пир и включите Route Allowed IPs: с AllowedIPs = 0.0.0.0/0 в туннель пойдёт весь трафик."
++
++msgid "Click Save & Apply."
++msgstr "Нажмите «Сохранить и применить»."
++
++msgid "Create interface %s"
++msgstr "Создать интерфейс %s"
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/templates/amneziawg-menu.pot b/package/network/config/luci-app-amneziawg-menu/po/templates/amneziawg-menu.pot
+new file mode 100644
+index 0000000000..659168b2ed
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/templates/amneziawg-menu.pot
+@@ -0,0 +1,45 @@
++msgid ""
++msgstr "Content-Type: text/plain; charset=UTF-8"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr ""
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr ""
++
++msgid "State"
++msgstr ""
++
++msgid "Peers"
++msgstr ""
++
++msgid "Server"
++msgstr ""
++
++msgid "Firewall zone"
++msgstr ""
++
++msgid "none"
++msgstr ""
++
++msgid "New client"
++msgstr ""
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr ""
++
++msgid "Click Edit next to %s."
++msgstr ""
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr ""
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr ""
++
++msgid "Click Save & Apply."
++msgstr ""
++
++msgid "Create interface %s"
++msgstr ""
++
+diff --git a/package/network/config/luci-app-amneziawg-menu/root/usr/share/luci/menu.d/luci-app-amneziawg-menu.json b/package/network/config/luci-app-amneziawg-menu/root/usr/share/luci/menu.d/luci-app-amneziawg-menu.json
+new file mode 100644
+index 0000000000..3b45f60cff
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/root/usr/share/luci/menu.d/luci-app-amneziawg-menu.json
+@@ -0,0 +1,13 @@
++{
++	"admin/services/amneziawg": {
++		"title": "AmneziaWG",
++		"order": 40,
++		"action": {
++			"type": "view",
++			"path": "amneziawg-menu/overview"
++		},
++		"depends": {
++			"acl": [ "luci-app-amneziawg-menu" ]
++		}
++	}
++}
+diff --git a/package/network/config/luci-app-amneziawg-menu/root/usr/share/rpcd/acl.d/luci-app-amneziawg-menu.json b/package/network/config/luci-app-amneziawg-menu/root/usr/share/rpcd/acl.d/luci-app-amneziawg-menu.json
+new file mode 100644
+index 0000000000..1e7d206a78
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/root/usr/share/rpcd/acl.d/luci-app-amneziawg-menu.json
+@@ -0,0 +1,11 @@
++{
++	"luci-app-amneziawg-menu": {
++		"description": "Grant access to the AmneziaWG interface list",
++		"read": {
++			"uci": [ "network", "firewall" ]
++		},
++		"write": {
++			"uci": [ "network", "firewall" ]
++		}
++	}
++}
+-- 
+2.47.3
+

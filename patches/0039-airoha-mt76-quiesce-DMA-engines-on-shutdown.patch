@@ -1,0 +1,147 @@
+From 6ae127edc1d06aca5819da8ade27bec8a12c387b Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Thu, 15 Oct 2026 14:52:47 +0000
+Subject: [PATCH 039/162] airoha, mt76: quiesce DMA engines on shutdown
+
+A warm reboot on AN7563 resets neither the frame engine, the AN7552 NPU
+nor the MT7992 radio. About one reboot in five hung before Linux came
+back, consistent with DMA writes landing in RAM while the bootloader
+loads the next image. Stop QDMA, TDMA, the NPU cores and radio bus
+mastering from the shutdown hooks.
+---
+ ...t7996-stop-bus-mastering-on-shutdown.patch | 40 ++++++++++
+ ...8-net-airoha-quiesce-dma-on-shutdown.patch | 75 +++++++++++++++++++
+ 2 files changed, 115 insertions(+)
+ create mode 100644 package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch
+ create mode 100644 target/linux/airoha/patches-6.18/958-net-airoha-quiesce-dma-on-shutdown.patch
+
+diff --git a/package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch b/package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch
+new file mode 100644
+index 0000000000..7398d1bb3f
+--- /dev/null
++++ b/package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch
+@@ -0,0 +1,40 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] mt76: mt7996: stop bus mastering on shutdown
++
++A warm reboot on Airoha AN7563 does not reset the radio. Clear bus
++mastering so it cannot write into RAM while the bootloader loads the
++next image.
++
++Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
++---
++--- a/mt7996/pci.c	2026-10-15 14:52:28.850268670 +0000
+++++ b/mt7996/pci.c	2026-10-15 14:52:28.859350336 +0000
++@@ -249,11 +249,20 @@
++ 	mt7996_unregister_device(dev);
++ }
++ 
+++/* Stop bus mastering on reboot: without a full SoC reset the radio could
+++ * otherwise keep writing into RAM while the bootloader loads the next image.
+++ */
+++static void mt7996_pci_shutdown(struct pci_dev *pdev)
+++{
+++	pci_clear_master(pdev);
+++}
+++
++ struct pci_driver mt7996_hif_driver = {
++ 	.name		= KBUILD_MODNAME "_hif",
++ 	.id_table	= mt7996_hif_device_table,
++ 	.probe		= mt7996_pci_probe,
++ 	.remove		= mt7996_hif_remove,
+++	.shutdown	= mt7996_pci_shutdown,
++ };
++ 
++ struct pci_driver mt7996_pci_driver = {
++@@ -261,6 +270,7 @@
++ 	.id_table	= mt7996_pci_device_table,
++ 	.probe		= mt7996_pci_probe,
++ 	.remove		= mt7996_pci_remove,
+++	.shutdown	= mt7996_pci_shutdown,
++ };
++ 
++ MODULE_DEVICE_TABLE(pci, mt7996_pci_device_table);
+diff --git a/target/linux/airoha/patches-6.18/958-net-airoha-quiesce-dma-on-shutdown.patch b/target/linux/airoha/patches-6.18/958-net-airoha-quiesce-dma-on-shutdown.patch
+new file mode 100644
+index 0000000000..b05ec9337d
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/958-net-airoha-quiesce-dma-on-shutdown.patch
+@@ -0,0 +1,75 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] net: airoha: quiesce DMA engines on shutdown
++
++A warm reboot on AN7563 does not reset the frame engine or the AN7552
++NPU. Stop QDMA, TDMA and the NPU cores so none of them writes into RAM
++while the bootloader loads the next image.
++
++Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
++---
++diff -ruN ka/drivers/net/ethernet/airoha/airoha_eth.c kb/drivers/net/ethernet/airoha/airoha_eth.c
++--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-10-15 14:52:28.851304211 +0000
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-10-15 14:52:28.859785670 +0000
++@@ -4618,9 +4618,29 @@
++ };
++ MODULE_DEVICE_TABLE(of, of_airoha_match);
++ 
+++/* Disable frame engine DMA on reboot so stale rings are not written while
+++ * the bootloader loads the next image after a warm reset.
+++ */
+++static void airoha_shutdown(struct platform_device *pdev)
+++{
+++	struct airoha_eth *eth = platform_get_drvdata(pdev);
+++	int i;
+++
+++	if (!eth)
+++		return;
+++	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+++		if (!eth->qdma[i].regs)
+++			continue;
+++		airoha_qdma_clear(&eth->qdma[i], REG_QDMA_GLOBAL_CFG,
+++				  GLOBAL_CFG_TX_DMA_EN_MASK |
+++				  GLOBAL_CFG_RX_DMA_EN_MASK);
+++	}
+++}
+++
++ static struct platform_driver airoha_driver = {
++ 	.probe = airoha_probe,
++ 	.remove = airoha_remove,
+++	.shutdown = airoha_shutdown,
++ 	.driver = {
++ 		.name = KBUILD_MODNAME,
++ 		.of_match_table = of_airoha_match,
++diff -ruN ka/drivers/net/ethernet/airoha/an7552_npu.c kb/drivers/net/ethernet/airoha/an7552_npu.c
++--- a/drivers/net/ethernet/airoha/an7552_npu.c	2026-10-15 14:52:28.852289586 +0000
+++++ b/drivers/net/ethernet/airoha/an7552_npu.c	2026-10-15 14:52:28.859635670 +0000
++@@ -1383,6 +1383,21 @@
++ 		halt_cores(ctx);
++ }
++ 
+++/* A warm reboot does not reset the NPU or TDMA. Stop both so they cannot
+++ * write into RAM while the bootloader loads the next image.
+++ */
+++static void an7552_npu_shutdown(struct platform_device *pdev)
+++{
+++	struct an7552_npu *ctx = platform_get_drvdata(pdev);
+++
+++	if (!ctx)
+++		return;
+++	if (ctx->tdma_enabled)
+++		writel(readl(ctx->fe + 0xa04) & ~BIT(2), ctx->fe + 0xa04);
+++	if (ctx->running)
+++		halt_cores(ctx);
+++}
+++
++ static const struct of_device_id an7552_npu_match[] = {
++ 	{ .compatible = "airoha,an7552-npu" },
++ 	{}
++@@ -1392,6 +1407,7 @@
++ static struct platform_driver an7552_npu_driver = {
++ 	.probe = an7552_npu_probe,
++ 	.remove = an7552_npu_remove,
+++	.shutdown = an7552_npu_shutdown,
++ 	.driver = {
++ 		.name = "an7552-npu",
++ 		.of_match_table = an7552_npu_match,
+-- 
+2.47.3
+

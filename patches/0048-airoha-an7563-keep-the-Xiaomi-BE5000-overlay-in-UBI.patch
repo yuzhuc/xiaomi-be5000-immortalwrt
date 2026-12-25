@@ -1,0 +1,147 @@
+From 863961a7da309821ba66e527c54c09eef7fe1c5d Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pavel@chartmogul.com>
+Date: Thu, 15 Oct 2026 20:32:36 +0000
+Subject: [PATCH 048/162] airoha: an7563: keep the Xiaomi BE5000 overlay in UBI
+
+JFFS2 on the W25N01KV SPI-NAND writes its cleanmarker into the OOB of
+page 0 after erase and later programs the same page with data. With the
+on-die ECC of this chip the second program corrupts the page, so the
+overlay fails to mount after the first write.
+
+Shrink the raw FIT firmware partition to 24 MiB and put rootfs_data in a
+UBI volume on the remaining 40 MiB. The bootloader keeps reading the FIT
+from the raw partition. Preinit formats the UBI partition if needed and
+creates the volume; sysupgrade recreates it and stores the saved config
+there.
+---
+ .../base-files/lib/preinit/75_ubi_rootfs_data | 40 +++++++++++++++++++
+ .../an7563/base-files/lib/upgrade/platform.sh | 33 ++++++++++++++-
+ .../linux/airoha/dts/an7563-xiaomi-be5000.dts |  8 +++-
+ target/linux/airoha/image/an7563.mk           |  2 +-
+ 4 files changed, 80 insertions(+), 3 deletions(-)
+ create mode 100644 target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data
+
+diff --git a/target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data b/target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data
+new file mode 100644
+index 0000000000..d4f7ac7e28
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/lib/preinit/75_ubi_rootfs_data
+@@ -0,0 +1,40 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++# JFFS2 on the SPI-NAND of the Xiaomi BE5000 corrupts pages it programs
++# twice (cleanmarker in OOB, then data), so the overlay lives in a UBI
++# volume. Format the "ubi" partition if it holds no UBI yet and create
++# the rootfs_data volume before mount_root looks for it.
++ubi_rootfs_data() {
++	local mtdnum ubidir ubidev
++
++	case "$(board_name)" in
++	xiaomi,be5000) ;;
++	*) return 0 ;;
++	esac
++
++	mtdnum="$(find_mtd_index ubi)"
++	[ -n "$mtdnum" ] || return 0
++
++	for ubidir in /sys/class/ubi/ubi*; do
++		[ "$(cat "$ubidir/mtd_num" 2>/dev/null)" = "$mtdnum" ] && ubidev="${ubidir##*/}"
++	done
++
++	if [ -z "$ubidev" ]; then
++		echo "- formatting UBI on mtd$mtdnum -"
++		ubiformat "/dev/mtd$mtdnum" -y -q || return 0
++		ubiattach -m "$mtdnum" >/dev/null || return 0
++		for ubidir in /sys/class/ubi/ubi*; do
++			[ "$(cat "$ubidir/mtd_num" 2>/dev/null)" = "$mtdnum" ] && ubidev="${ubidir##*/}"
++		done
++		[ -n "$ubidev" ] || return 0
++	fi
++
++	for ubidir in /sys/class/ubi/${ubidev}_*; do
++		[ "$(cat "$ubidir/name" 2>/dev/null)" = rootfs_data ] && return 0
++	done
++
++	echo "- creating rootfs_data UBI volume -"
++	ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null
++}
++
++boot_hook_add preinit_main ubi_rootfs_data
+diff --git a/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh b/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
+index bfb9d7b627..d3885bf57e 100644
+--- a/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
++++ b/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
+@@ -15,6 +15,37 @@ platform_check_image() {
+ 	return 1
+ }
+ 
++# The FIT stays raw in "firmware" (the bootloader reads it from there),
++# the overlay is the rootfs_data volume in the "ubi" partition.
++xiaomi_be5000_do_upgrade() {
++	local ubidev
++
++	get_image "$1" | mtd write - "$PART_NAME" || return 1
++
++	ubidev="$(nand_find_ubi ubi)"
++	if [ -z "$ubidev" ]; then
++		# Not attached: preinit of the new image formats the partition
++		v "no UBI on the ubi partition, the overlay starts empty"
++		return 0
++	fi
++
++	[ -n "$(nand_find_volume "$ubidev" rootfs_data)" ] && \
++		ubirmvol "/dev/$ubidev" -N rootfs_data
++	ubimkvol "/dev/$ubidev" -N rootfs_data -m || return 1
++
++	if [ -n "$UPGRADE_BACKUP" ]; then
++		CI_UBIPART=ubi nand_restore_config "$UPGRADE_BACKUP"
++	fi
++	return 0
++}
++
+ platform_do_upgrade() {
+-	default_do_upgrade "$1"
++	case "$(board_name)" in
++	xiaomi,be5000)
++		xiaomi_be5000_do_upgrade "$1"
++		;;
++	*)
++		default_do_upgrade "$1"
++		;;
++	esac
+ }
+diff --git a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+index 132ba3ce51..1f5bb9b066 100644
+--- a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
++++ b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+@@ -187,7 +187,13 @@
+ 		partition@c0000 {
+ 			compatible = "denx,fit";
+ 			label = "firmware";
+-			reg = <0xc0000 0x4000000>;
++			reg = <0xc0000 0x1800000>;
++		};
++
++		partition@18c0000 {
++			compatible = "linux,ubi";
++			label = "ubi";
++			reg = <0x18c0000 0x2800000>;
+ 		};
+ 	};
+ };
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index da0567f51d..a88dbf6521 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -22,7 +22,7 @@ define Device/xiaomi_be5000
+   DEVICE_MODEL := BE5000
+   DEVICE_DTS := an7563-xiaomi-be5000
+   DEVICE_PACKAGES := an7552-npu-firmware kmod-phy-airoha-en8811h \
+-	kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls iw
++	kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls iw ubi-utils
+   KERNEL_LOADADDR := 0x80088000
+   ARTIFACT/u-boot.bin := an7563-uboot xiaomi_be5000
+   ARTIFACTS := u-boot.bin
+-- 
+2.47.3
+

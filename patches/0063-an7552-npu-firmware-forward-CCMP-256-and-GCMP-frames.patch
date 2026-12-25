@@ -1,0 +1,97 @@
+From e8ab98d205d80cf1376c6640888901e1a5d28ab9 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 15:45:14 +0000
+Subject: [PATCH 063/162] an7552-npu-firmware: forward CCMP-256 and GCMP frames
+
+The receive fast path took only CCMP-128 frames (RXD2 cipher mode 4);
+every other cipher went to Linux. On an EHT BSS with SAE, OpenWrt offers
+GCMP-256 in the RSN Override 2 element, a MacBook picks it, and all its
+uplink frames then went through the host: about 165 Mbit/s instead of
+about 1.6 Gbit/s.
+
+CCMP-256, GCMP-128 and GCMP-256 (modes 10, 11, 12) put their PN in RXD
+group 1 like CCMP-128, so accept them in the replay check and the parser.
+The firmware grows from 14412 to 14442 bytes.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ package/firmware/an7552-npu-firmware/src/protocol.h      | 6 ++++++
+ package/firmware/an7552-npu-firmware/src/rx-parse.h      | 3 ++-
+ .../firmware/an7552-npu-firmware/src/rx-security.c.inc   | 2 +-
+ .../firmware/an7552-npu-firmware/src/tests/rx-parse.c    | 9 +++++++++
+ 4 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/package/firmware/an7552-npu-firmware/src/protocol.h b/package/firmware/an7552-npu-firmware/src/protocol.h
+index dda61b7622..15a4a96b2f 100644
+--- a/package/firmware/an7552-npu-firmware/src/protocol.h
++++ b/package/firmware/an7552-npu-firmware/src/protocol.h
+@@ -28,6 +28,12 @@
+ #define AN7552_RX_TOKEN_BASE 32768U
+ #define AN7552_RX_DATA_CONTROL 0x600U
+ #define AN7552_RRO_CONTROL 0x500U
++/* Receive descriptor cipher modes (RXD2 bits 20:16) whose PN the radio
++ * reports in group 1 like CCMP: CCMP-128 (4), CCMP-256 (10), GCMP-128 (11)
++ * and GCMP-256 (12). Other ciphers stay on the Linux path.
++ */
++#define AN7552_RX_CIPHER_FAST ((1U << 4) | (1U << 10) | (1U << 11) | (1U << 12))
++#define AN7552_RX_CIPHER_IS_FAST(d2) ((AN7552_RX_CIPHER_FAST >> (((d2) >> 16) & 31)) & 1)
+ #define AN7552_TXFREE_CONTROL 0x400U
+ #define AN7552_FORWARD_CONTROL 0x300U
+ #define AN7552_FORWARD_WORK_HOST 0x84280000U
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-parse.h b/package/firmware/an7552-npu-firmware/src/rx-parse.h
+index 10cc7cdc8f..f31c38a621 100644
+--- a/package/firmware/an7552-npu-firmware/src/rx-parse.h
++++ b/package/firmware/an7552-npu-firmware/src/rx-parse.h
+@@ -3,6 +3,7 @@
+ #define AN7552_RX_PARSE_H
+ #include <stdint.h>
+ #include "pkt-view.h"
++#include "protocol.h"
+ struct rx_metadata {
+ 	uint32_t wcid, band, bss, key, tid, pn_low, pn_high;
+ 	uint32_t offset, length, sequence;
+@@ -33,7 +34,7 @@ __attribute__((noinline)) static enum rx_parse_result rx_parse_view(struct pkt_v
+ 	if ((d0 >> 27) != 2 || reason == 1 || reason == 2 || !(d2 & (1U << 7)))
+ 		return RX_PARSE_TYPE;
+ 	if (!(d1 & (1U << 31)) || (d1 & (15U << 23)) ||
+-	    ((d2 >> 16) & 31) != 4 ||
++	    !AN7552_RX_CIPHER_IS_FAST(d2) ||
+ 	    (d2 & ((1U << 23) | (1U << 24) | (1U << 25))) ||
+ 	    (d3 & (1U << 24)) || ((d3 >> 16) & 3) != 1)
+ 		return RX_PARSE_SECURITY;
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+index 4ee415e4d4..29c61ff84e 100644
+--- a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+@@ -17,7 +17,7 @@ __attribute__((noinline)) static uint32_t native_rx_security_view(struct pkt_vie
+ 	d1 = pv_get32(v, 4);
+ 	d2 = pv_get32(v, 8);
+ 	d4 = pv_get32(v, 16);
+-	if ((d0 >> 27) != 2 || ((d2 >> 16) & 31) != 4 ||
++	if ((d0 >> 27) != 2 || !AN7552_RX_CIPHER_IS_FAST(d2) ||
+ 	    (d1 & ((1U << 23) | (1U << 24) | (1U << 25))) || !(d1 & (1U << 16)))
+ 		return 0;
+ 	wcid = d1 & 4095;
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/rx-parse.c b/package/firmware/an7552-npu-firmware/src/tests/rx-parse.c
+index cc3304e5a0..2232ec0d8b 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/rx-parse.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/rx-parse.c
+@@ -35,6 +35,15 @@ int main(void)
+ 	assert(m.offset == 96 && m.length == 64 && m.wcid == 2 && m.tid == 5);
+ 	assert(m.pn_low == 0x87654321 && m.pn_high == 0xcdab &&
+ 	       m.sequence == 0x123);
++	/* CCMP-256, GCMP-128 and GCMP-256 carry their PN like CCMP-128. */
++	for (unsigned int mode = 0; mode < 32; mode++) {
++		p[10] = mode;
++		assert((rx_parse(p, 160, 0, &m) == RX_PARSE_OK) ==
++		       (mode == 4 || mode == 10 || mode == 11 || mode == 12));
++		if (mode != 4 && mode != 10 && mode != 11 && mode != 12)
++			assert(rx_parse(p, 160, 0, &m) == RX_PARSE_SECURITY);
++	}
++	p[10] = 4;
+ 	for (unsigned int n = 0; n < 160; n++)
+ 		assert(rx_parse(p, n, 0, &m) != RX_PARSE_OK);
+ 	assert(rx_parse(p, 160, 1, &m) == RX_PARSE_TYPE);
+-- 
+2.47.3
+

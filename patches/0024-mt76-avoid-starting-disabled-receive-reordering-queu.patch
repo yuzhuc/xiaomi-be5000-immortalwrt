@@ -1,0 +1,50 @@
+From 2cb7de05b347f2ae90451f1c80458d75883ed5a0 Mon Sep 17 00:00:00 2001
+From: Iscle <albertiscle9@gmail.com>
+Date: Sun, 27 Sep 2026 16:16:19 +0200
+Subject: [PATCH 024/162] mt76: avoid starting disabled receive reordering
+ queues
+
+Do not register RRO NAPI instances when HWRRO_OFF left their queues unallocated. This prevents four enabled NAPI instances from reaching free_netdev during MT7992 removal. Verified repeated driver removal and reload on BE5000, including the source NPU transmit experiments.
+---
+ ...-mt7996-skip-rro-start-when-disabled.patch | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+ create mode 100644 package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch
+
+diff --git a/package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch b/package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch
+new file mode 100644
+index 0000000000..3cbedfa1db
+--- /dev/null
++++ b/package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch
+@@ -0,0 +1,29 @@
++From: Iscle <albertiscle9@gmail.com>
++Subject: [PATCH] wifi: mt76: mt7996: skip RRO startup when disabled
++
++mt7996_register_device() calls mt7996_dma_rro_start() even when hardware
++receive reordering is disabled. In that case its queues have not been
++allocated, but startup still registers and enables their NAPI instances.
++The descriptor-based teardown loop skips these zero-length queues,
++leaving enabled NAPI instances behind when the dummy netdev is freed.
++
++Return before registering RRO NAPI or enabling RRO interrupts if the
++device has no active hardware receive reordering mode. This matches the
++condition used when allocating the RRO queues.
++
++On an MT7992 with RRO disabled, this prevents four NAPI deletion warnings
++and leaves no registered receive NAPI instances after DMA cleanup.
++
++---
++--- a/mt7996/dma.c
+++++ b/mt7996/dma.c
++@@ -624,6 +624,9 @@ void mt7996_dma_rro_start(struct mt7996_de
++ {
++ 	u32 irq_mask;
++ 
+++	if (!mt7996_has_hwrro(dev))
+++		return;
+++
++ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
++ 		irq_mask = dev->mt76.mmio.irqmask |
++ 			   MT_INT_TX_DONE_BAND2;
+-- 
+2.47.3
+

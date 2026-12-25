@@ -1,0 +1,32 @@
+From 96efa18818c72818730f6118577fa2855f297c31 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Tue, 20 Oct 2026 08:34:06 +0000
+Subject: [PATCH 075/162] airoha: an7563: ship the Russian LuCI translation on
+ Xiaomi BE5000
+
+The LuCI pages of the image had Russian only for the NPU switch and the
+VPN packages. Add it for the base, firewall and package manager (~115 KB);
+LuCI picks it by the browser language, English stays the default.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ target/linux/airoha/image/an7563.mk | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index db48f45121..cbf44b85d6 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -23,7 +23,8 @@ define Device/xiaomi_be5000
+   DEVICE_DTS := an7563-xiaomi-be5000
+   DEVICE_PACKAGES := an7552-npu-firmware kmod-phy-airoha-en8811h \
+ 	kmod-mt7996e kmod-mt7992-23-firmware wpad-mbedtls iw nand-utils \
+-	luci-app-an7552-npu luci-i18n-an7552-npu-ru
++	luci-app-an7552-npu luci-i18n-an7552-npu-ru \
++	luci-i18n-base-ru luci-i18n-firewall-ru luci-i18n-package-manager-ru
+   KERNEL_LOADADDR := 0x80088000
+   IMAGE_SIZE := 24576k
+   IMAGE/sysupgrade.bin := append-kernel | pad-to 128k | append-rootfs | \
+-- 
+2.47.3
+

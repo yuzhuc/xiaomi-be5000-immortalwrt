@@ -1,0 +1,132 @@
+From 9dd7ac81dbb0ccb681feb516fbfd76083c7aa5c0 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Fri, 20 Nov 2026 17:56:12 +0000
+Subject: [PATCH 126/162] airoha: an7563: Xiaomi BE5000: WAN on QDMA1 with TX
+ offloads by default
+
+Turn on the WAN port's QDMA1, TX checksum offload, scatter-gather and TSO
+by default, and pin both QDMA interrupts and the RPS of eth0/eth1 to CPU0
+(the stock layout with Wi-Fi; CPU1 stays with Wi-Fi). With the WAN QDMA on
+CPU0 instead of CPU1, AmneziaWG goes 401/417 -> 440/465 Mbit/s and Wi-Fi
+keeps its core.
+
+Bench (iperf3 from the router over eth1): send 576-597 -> 1525 Mbit/s with
+4 streams, 543 -> 863 Mbit/s with one; 6 minutes of mixed load with no
+frame engine recovery. airoha_eth.wan_qdma1=0 on the kernel command line
+restores the previous behaviour.
+---
+ .../usr/libexec/platform/packet-steering.sh   | 14 +++-
+ ...wan-qdma1-and-tx-offloads-by-default.patch | 64 +++++++++++++++++++
+ 2 files changed, 75 insertions(+), 3 deletions(-)
+ create mode 100644 target/linux/airoha/patches-6.18/976-net-airoha-an7563-wan-qdma1-and-tx-offloads-by-default.patch
+
+diff --git a/target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh b/target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh
+index dd339811cd..17559fc31e 100755
+--- a/target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh
++++ b/target/linux/airoha/an7563/base-files/usr/libexec/platform/packet-steering.sh
+@@ -4,8 +4,10 @@
+ # The generic script puts the Wi-Fi and Ethernet NAPI threads wherever its
+ # load estimate lands, often on the same core. Here Wi-Fi (NAPI threads,
+ # the mt76 TX worker and RPS of the Wi-Fi interfaces) runs on CPU1 and
+-# Ethernet (NAPI threads and RPS of eth0/eth1) on CPU0, so both halves of a
+-# bridged, routed or tunnelled flow are processed in parallel.
++# Ethernet (NAPI threads, the QDMA interrupts and RPS of eth0/eth1) on CPU0,
++# so both halves of a bridged, routed or tunnelled flow are processed in
++# parallel. This is the stock layout with Wi-Fi; with the WAN port on its own
++# QDMA (airoha_eth.wan_qdma1) its interrupt goes to CPU0 as well.
+ #
+ # $1 is network.globals.packet_steering; 0 keeps steering disabled.
+ 
+@@ -29,12 +31,18 @@ for p in /proc/[0-9]*; do
+ 	esac
+ done
+ 
++# QDMA0 and QDMA1 interrupts (airoha_eth.0 and airoha_eth.4)
++for irq in $(awk -F: '/airoha_eth\.[04]$/ { gsub(/ /, "", $1); print $1 }' /proc/interrupts); do
++	echo 1 > "/proc/irq/$irq/smp_affinity" 2>/dev/null
++done
++
+ for d in /sys/class/net/*; do
+ 	q="$d/queues/rx-0/rps_cpus"
+ 	[ -w "$q" ] || continue
+ 
++	# the QDMA records its RX ring as the queue: set every queue of eth*
+ 	case "${d##*/}" in
+-	eth0|eth1) echo 1 > "$q" ;;
++	eth0|eth1) for q in "$d"/queues/rx-*/rps_cpus; do echo 1 > "$q"; done ;;
+ 	*) [ -e "$d/phy80211" ] && echo 2 > "$q" ;;
+ 	esac
+ done
+diff --git a/target/linux/airoha/patches-6.18/976-net-airoha-an7563-wan-qdma1-and-tx-offloads-by-default.patch b/target/linux/airoha/patches-6.18/976-net-airoha-an7563-wan-qdma1-and-tx-offloads-by-default.patch
+new file mode 100644
+index 0000000000..5eff1218e6
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/976-net-airoha-an7563-wan-qdma1-and-tx-offloads-by-default.patch
+@@ -0,0 +1,64 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] net: airoha: AN7563: WAN port on QDMA1 with TX offloads by default
++
++Run the WAN port (GDM2) through QDMA1 and turn on TX checksum offload,
++scatter-gather and TSO for it by default. Xiaomi BE5000, iperf3 from the
++router to a 2.5G peer over the WAN port, both QDMA interrupts on CPU0:
++
++                          before         after
++  send, 4 streams         576-597        1525 Mbit/s
++  send, 1 stream          543            863 Mbit/s
++  AmneziaWG send          405-411        440 Mbit/s
++  AmneziaWG receive       466            465 Mbit/s
++
++GDM1, the DSA conduit of the LAN ports, keeps its offloads off: they were
++not measured there, and the DSA user ports take no features from it.
++
++airoha_eth.wan_qdma1=0 on the kernel command line restores QDMA0 for the
++WAN port, which also drops TSO; ethtool -K eth1 changes the offloads.
++---
++--- a/drivers/net/ethernet/airoha/airoha_eth.c
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c
++@@ -2315,13 +2315,14 @@
++ 
++ /* The stock firmware runs the CPU traffic of the WAN port (GDM2) through
++  * QDMA1 and CDM2 (qdma_wan.ko) and that of the LAN ports through QDMA0, on
++- * separate interrupts. Experimental and off by default: write 1 to
++- * /sys/kernel/debug/airoha_fe_stall/wan_qdma1 to move the WAN port over.
+++ * separate interrupts, and TSO needs QDMA1 (see airoha_dev_fix_features()).
+++ * airoha_eth.wan_qdma1=0 on the kernel command line keeps the WAN port on
+++ * QDMA0; /sys/kernel/debug/airoha_fe_stall/wan_qdma1 moves it at run time.
++  */
++-static bool airoha_an7563_wan_qdma1;
+++static bool airoha_an7563_wan_qdma1 = true;
++ module_param_named(wan_qdma1, airoha_an7563_wan_qdma1, bool, 0444);
++ MODULE_PARM_DESC(wan_qdma1,
++-		 "AN7563: WAN port CPU traffic through QDMA1 (default: no)");
+++		 "AN7563: WAN port CPU traffic through QDMA1 (default: yes)");
++ 
++ static struct airoha_gdm_dev *airoha_get_wan_gdm_dev(struct airoha_eth *eth);
++ static void airoha_dev_set_qdma(struct airoha_gdm_dev *dev);
++@@ -5046,15 +5047,20 @@
++ 	netdev->features |= AIROHA_HW_FEATURES;
++ 	netdev->vlan_features = AIROHA_HW_FEATURES;
++ 	if (eth->soc->version == 0x7563) {
++-		/* TX checksum, scatter-gather and TSO are off by default:
++-		 * turn them on with ethtool -K. TSO needs QDMA1, see
++-		 * airoha_dev_fix_features().
+++		/* TX checksum, scatter-gather and TSO are on for the WAN
+++		 * port (GDM2), the one they were measured on, and off for
+++		 * GDM1 behind the DSA switch; ethtool -K changes them. TSO
+++		 * needs QDMA1, see airoha_dev_fix_features().
++ 		 */
++ 		netdev->hw_features = NETIF_F_HW_TC | NETIF_F_SG |
++ 				      NETIF_F_IP_CSUM | NETIF_F_IPV6_CSUM |
++ 				      NETIF_F_TSO | NETIF_F_TSO6;
++ 		netdev->features &= ~(AIROHA_HW_FEATURES | NETIF_F_LRO);
++ 		netdev->features |= NETIF_F_HW_TC | NETIF_F_RXCSUM;
+++		if (port->id == AIROHA_GDM2_IDX)
+++			netdev->features |= NETIF_F_SG | NETIF_F_IP_CSUM |
+++					    NETIF_F_IPV6_CSUM | NETIF_F_TSO |
+++					    NETIF_F_TSO6;
++ 		netdev->vlan_features = 0;
++ 	}
++ 	SET_NETDEV_DEV(netdev, eth->dev);
+-- 
+2.47.3
+

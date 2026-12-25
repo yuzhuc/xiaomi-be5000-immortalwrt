@@ -1,0 +1,29 @@
+From 8ffa8568c442b7e5c5d1977f734da68f0f64991b Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Thu, 15 Oct 2026 10:14:43 +0000
+Subject: [PATCH 031/162] airoha: renumber AN7563 DSA switch ID after EN7528
+
+---
+ .../airoha/patches-6.18/954-net-dsa-mt7530-add-an7563.patch   | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/target/linux/airoha/patches-6.18/954-net-dsa-mt7530-add-an7563.patch b/target/linux/airoha/patches-6.18/954-net-dsa-mt7530-add-an7563.patch
+index e6395a1c29..2d5236636a 100644
+--- a/target/linux/airoha/patches-6.18/954-net-dsa-mt7530-add-an7563.patch
++++ b/target/linux/airoha/patches-6.18/954-net-dsa-mt7530-add-an7563.patch
+@@ -10,10 +10,10 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+ --- a/drivers/net/dsa/mt7530.h
+ +++ b/drivers/net/dsa/mt7530.h
+ @@ -21,6 +21,7 @@
+- 	ID_MT7988 = 3,
+  	ID_EN7581 = 4,
+  	ID_AN7583 = 5,
+-+	ID_AN7563 = 6,
++ 	ID_EN7528 = 6,
+++	ID_AN7563 = 7,
+  };
+  
+  #define	NUM_TRGMII_CTRL			5
+-- 
+2.47.3
+

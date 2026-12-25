@@ -1,0 +1,39 @@
+From 6396cb7b275e464919ff62bbfb1de640817c77ca Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 20:58:35 +0000
+Subject: [PATCH 074/162] airoha: an7563: drop the awg and zapret feeds of
+ Xiaomi BE5000
+
+downloads.openwrt.org has no awg or zapret feed, so apk update failed
+on both. Their packages are published with the kernel modules.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ .../base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed   | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+index 480698a1a4..c5fde660c2 100644
+--- a/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/10_xiaomi-be5000-kmod-feed
+@@ -2,7 +2,9 @@
+ 
+ # downloads.openwrt.org has no airoha/an7563 target. The kernel modules of
+ # this build are published per kernel build at the URL below; point the
+-# target feed there, or drop it when the kernel version is unknown.
++# target feed there, or drop it when the kernel version is unknown. The
++# packages of the awg and zapret feeds are published there too, so drop
++# their feeds, which downloads.openwrt.org does not have either.
+ 
+ . /lib/functions.sh
+ 
+@@ -18,5 +20,6 @@ if [ -n "$kernel" ]; then
+ else
+ 	sed -i "\,/targets/airoha/an7563/,d" "$feeds"
+ fi
++sed -i "\,/packages/[^/]*/\(awg\|zapret\)/packages.adb\$,d" "$feeds"
+ 
+ exit 0
+-- 
+2.47.3
+

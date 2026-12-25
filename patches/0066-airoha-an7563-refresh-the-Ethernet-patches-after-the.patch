@@ -1,0 +1,556 @@
+From d7a4d00ad3db42740265c085738a077f797a6029 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 18 Oct 2026 15:49:26 +0000
+Subject: [PATCH 066/162] airoha: an7563: refresh the Ethernet patches after
+ the upstream backports
+
+The LRO backport reworked airoha_dev_open(): the device no longer holds
+an eth pointer and the QDMA is looked up after the declarations. Pick
+the AN7563 PSE port after the QDMA lookup in the basic support patch
+(the PPE patch drops that special case again, as before), and use
+qdma->eth for the GDM2 active Ethernet setup.
+
+With RX scatter-gather enabled on its queues, the AN7563 QDMA splits
+every frame longer than 1 KiB into 1 KiB buffers and writes the first
+one two bytes off, so the stack saw a wrong ethertype and dropped the
+frame: ping -s 983 and the SSH key exchange failed. Leave scatter-gather
+off on AN7563; its RX buffers hold a full 1518-byte frame.
+
+"net: airoha: fix max receive size configuration" moved the GDM receive
+length limits from airoha_dev_open() into airoha_fe_maccr_init(), whose
+AN7563 branch returns early: set them there too.
+
+The device flags are now accessed with bitops and AIROHA_PRIV_F_WAN is
+AIROHA_DEV_F_WAN: mark GDM2 as WAN with set_bit().
+
+"net: airoha: Fix error handling in airoha_ppe_flush_sram_entries()"
+dropped the outer err of the SRAM flush loop, so the PPE patch must no
+longer drop the inner one.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+ ...ha-add-AN7563-basic-ethernet-support.patch |  86 ++++++----
+ ...-airoha-add-an7563-external-ethernet.patch |  16 +-
+ .../955-net-airoha-add-an7563-ppe.patch       | 158 ++++++++----------
+ 3 files changed, 134 insertions(+), 126 deletions(-)
+
+diff --git a/target/linux/airoha/patches-6.18/951-net-airoha-add-AN7563-basic-ethernet-support.patch b/target/linux/airoha/patches-6.18/951-net-airoha-add-AN7563-basic-ethernet-support.patch
+index 55079e04d9..e06f433081 100644
+--- a/target/linux/airoha/patches-6.18/951-net-airoha-add-AN7563-basic-ethernet-support.patch
++++ b/target/linux/airoha/patches-6.18/951-net-airoha-add-AN7563-basic-ethernet-support.patch
+@@ -22,9 +22,9 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  #include <linux/platform_device.h>
+ +#include <linux/regmap.h>
+  #include <linux/tcp.h>
+- #include <linux/if_vlan.h>
+  #include <linux/pcs/pcs.h>
+-@@ -21,6 +23,8 @@
++ #include <linux/u64_stats_sync.h>
++@@ -20,6 +22,8 @@
+  #include "airoha_regs.h"
+  #include "airoha_eth.h"
+  
+@@ -33,20 +33,25 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  u32 airoha_rr(void __iomem *base, u32 offset)
+  {
+  	return readl(base + offset);
+-@@ -181,6 +185,12 @@
+- static void airoha_fe_maccr_init(struct airoha_eth *eth)
++@@ -181,6 +185,17 @@ static void airoha_fe_maccr_init(struct
+  {
+  	int p;
+-+
++ 
+ +	if (eth->soc->version == 0x7563) {
+-+		for (p = 1; p <= ARRAY_SIZE(eth->ports); p++)
+++		for (p = 1; p <= ARRAY_SIZE(eth->ports); p++) {
+ +			airoha_fe_wr(eth, REG_GDM_FWD_CFG(p), GDM_PAD_EN_MASK);
+++			airoha_fe_rmw(eth, REG_GDM_LEN_CFG(p),
+++				      GDM_SHORT_LEN_MASK | GDM_LONG_LEN_MASK,
+++				      FIELD_PREP(GDM_SHORT_LEN_MASK, 60) |
+++				      FIELD_PREP(GDM_LONG_LEN_MASK, AIROHA_MAX_RX_SIZE));
+++		}
+ +		return;
+ +	}
+- 
+++
+  	for (p = 1; p <= ARRAY_SIZE(eth->ports); p++) {
+  		airoha_fe_set(eth, REG_GDM_FWD_CFG(p),
+-@@ -566,6 +576,9 @@
++ 			      GDM_TCP_CKSUM_MASK | GDM_UDP_CKSUM_MASK |
++@@ -580,6 +595,9 @@ static int airoha_fe_init(struct airoha_
+  {
+  	airoha_fe_maccr_init(eth);
+  
+@@ -56,7 +61,20 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	/* PSE IQ reserve */
+  	airoha_fe_rmw(eth, REG_PSE_IQ_REV1, PSE_IQ_RES1_P2_MASK,
+  		      FIELD_PREP(PSE_IQ_RES1_P2_MASK, 0x10));
+-@@ -1325,6 +1338,18 @@
++@@ -1081,7 +1099,11 @@ static int airoha_qdma_init_rx_queue(str
++ 			FIELD_PREP(RX_RING_THR_MASK, thr));
++ 	airoha_qdma_rmw(qdma, REG_RX_DMA_IDX(qid), RX_RING_DMA_IDX_MASK,
++ 			FIELD_PREP(RX_RING_DMA_IDX_MASK, q->head));
++-	if (lro_q)
+++	/* With scatter-gather the AN7563 QDMA splits frames at 1 KiB and
+++	 * shifts the first buffer by two bytes; its buffers fit a full
+++	 * frame anyway.
+++	 */
+++	if (lro_q || qdma->eth->soc->version == 0x7563)
++ 		airoha_qdma_clear(qdma, REG_RX_SCATTER_CFG(qid),
++ 				  RX_RING_SG_EN_MASK);
++ 	else
++@@ -1357,6 +1379,18 @@ static int airoha_qdma_init_tx_queue(str
+  	airoha_qdma_set(qdma, REG_TX_RING_BLOCKING(qid),
+  			TX_RING_IRQ_BLOCKING_TX_DROP_EN_MASK);
+  
+@@ -75,13 +93,13 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	airoha_qdma_wr(qdma, REG_TX_RING_BASE(qid), dma_addr);
+  	airoha_qdma_rmw(qdma, REG_TX_CPU_IDX(qid), TX_RING_CPU_IDX_MASK,
+  			FIELD_PREP(TX_RING_CPU_IDX_MASK, 0));
+-@@ -1441,7 +1466,50 @@
++@@ -1492,8 +1526,51 @@ static int airoha_qdma_init_hfwd_queues(
+  	int id = qdma - &eth->qdma[0];
+  	u32 status, buf_size;
+  	dma_addr_t dma_addr;
+ +	void *buf;
+  	const char *name;
+-+
++ 
+ +	if (eth->soc->version == 0x7563) {
+ +		num_desc = 32;
+ +
+@@ -123,10 +141,11 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+ +					 USEC_PER_MSEC, 30 * USEC_PER_MSEC,
+ +					 true, qdma, REG_LMGR_INIT_CFG);
+ +	}
+- 
+++
+  	name = devm_kasprintf(eth->dev, GFP_KERNEL, "qdma%d-buf", id);
+  	if (!name)
+-@@ -1611,6 +1679,32 @@
++ 		return -ENOMEM;
++@@ -1662,6 +1739,32 @@ static int airoha_qdma_hw_init(struct ai
+  					  TX_RING_IRQ_BLOCKING_CFG_MASK);
+  	}
+  
+@@ -159,7 +178,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	airoha_qdma_wr(qdma, REG_QDMA_GLOBAL_CFG,
+  		       FIELD_PREP(GLOBAL_CFG_DMA_PREFERENCE_MASK, 3) |
+  		       GLOBAL_CFG_CPU_TXR_RR_MASK |
+-@@ -1804,9 +1898,11 @@
++@@ -1862,9 +1965,11 @@ static int airoha_hw_init(struct platfor
+  	if (err)
+  		return err;
+  
+@@ -174,7 +193,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  
+  	msleep(20);
+  	err = reset_control_bulk_deassert(ARRAY_SIZE(eth->rsts), eth->rsts);
+-@@ -1824,7 +1920,13 @@
++@@ -1882,7 +1987,13 @@ static int airoha_hw_init(struct platfor
+  			goto error;
+  	}
+  
+@@ -189,30 +208,29 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	if (err)
+  		goto error;
+  
+-@@ -2125,7 +2227,8 @@
+- 	struct airoha_gdm_port *port = dev->port;
+- 	struct airoha_eth *eth = dev->eth;
+- 	struct airoha_qdma *qdma;
+--	u32 pse_port = FE_PSE_PORT_PPE1;
+-+	u32 pse_port = eth->soc->version == 0x7563 ?
+-+		       FE_PSE_PORT_CDM1 : FE_PSE_PORT_PPE1;
+- 	int err, qdma_id;
++@@ -2193,6 +2304,8 @@ static int airoha_dev_open(struct net_de
++ 	 */
++ 	qdma = airoha_qdma_deref(dev);
++ 	qdma_id = qdma - &qdma->eth->qdma[0];
+++	if (qdma->eth->soc->version == 0x7563)
+++		pse_port = FE_PSE_PORT_CDM1;
+  
+- 	/* HW LRO is configured on the QDMA and it is shared between
+-@@ -2389,6 +2492,12 @@
+- {
++ 	if (qdma->users > 1 && (airoha_fe_lro_is_enabled(qdma->eth, qdma_id) ||
++ 				(netdev->features & NETIF_F_LRO))) {
++@@ -2458,6 +2571,12 @@ static int airoha_dev_init(struct net_de
+  	struct airoha_gdm_dev *dev = netdev_priv(netdev);
+  	struct airoha_gdm_port *port = dev->port;
+-+
++ 
+ +	/* AN7563 uses QDMA directly without PPE/NPU acceleration. */
+ +	if (dev->eth->soc->version == 0x7563) {
+ +		airoha_dev_set_qdma(dev);
+ +		return airoha_set_macaddr(dev, netdev->dev_addr);
+ +	}
+- 
+++
+  	switch (port->id) {
+  	case AIROHA_GDM3_IDX:
+-@@ -2557,6 +2666,92 @@
++ 	case AIROHA_GDM4_IDX:
++@@ -2619,6 +2738,92 @@ static int airoha_dev_set_features(struc
+  	return 0;
+  }
+  
+@@ -305,7 +323,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  static netdev_tx_t airoha_dev_xmit(struct sk_buff *skb,
+  				   struct net_device *netdev)
+  {
+-@@ -2574,6 +2769,12 @@
++@@ -2636,6 +2841,12 @@ static netdev_tx_t airoha_dev_xmit(struc
+  
+  	rcu_read_lock();
+  	qdma = rcu_dereference(dev->qdma);
+@@ -318,7 +336,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	qid = airoha_qdma_get_txq(qdma, skb_get_queue_mapping(skb));
+  	tag = airoha_get_dsa_tag(skb, netdev);
+  
+-@@ -3865,6 +4066,11 @@
++@@ -3955,6 +4166,11 @@ static int airoha_alloc_gdm_device(struc
+  	netdev->hw_features = AIROHA_HW_FEATURES | NETIF_F_LRO;
+  	netdev->features |= AIROHA_HW_FEATURES;
+  	netdev->vlan_features = AIROHA_HW_FEATURES;
+@@ -330,7 +348,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	SET_NETDEV_DEV(netdev, eth->dev);
+  
+  	/* reserve hw queues for HTB offloading */
+-@@ -4365,7 +4571,26 @@
++@@ -4465,7 +4681,26 @@ static const struct airoha_eth_soc_data
+  	},
+  };
+  
+@@ -359,7 +377,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	{ /* sentinel */ }
+ --- a/drivers/net/ethernet/airoha/airoha_eth.h
+ +++ b/drivers/net/ethernet/airoha/airoha_eth.h
+-@@ -203,6 +203,7 @@
++@@ -212,6 +212,7 @@ struct airoha_queue {
+  	spinlock_t lock;
+  	struct airoha_queue_entry *entry;
+  	struct airoha_qdma_desc *desc;
+@@ -369,7 +387,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  
+ --- a/drivers/net/ethernet/airoha/airoha_ppe.c
+ +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+-@@ -1677,6 +1677,9 @@
++@@ -1676,6 +1676,9 @@ void airoha_ppe_deinit(struct airoha_eth
+  {
+  	struct airoha_npu *npu;
+  
+diff --git a/target/linux/airoha/patches-6.18/952-net-airoha-add-an7563-external-ethernet.patch b/target/linux/airoha/patches-6.18/952-net-airoha-add-an7563-external-ethernet.patch
+index 45de01c3df..e132d4af80 100644
+--- a/target/linux/airoha/patches-6.18/952-net-airoha-add-an7563-external-ethernet.patch
++++ b/target/linux/airoha/patches-6.18/952-net-airoha-add-an7563-external-ethernet.patch
+@@ -41,15 +41,15 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  		return err;
+  	}
+  
+-+	if (eth->soc->version == 0x7563 && port->id == AIROHA_GDM2_IDX) {
+++	if (qdma->eth->soc->version == 0x7563 && port->id == AIROHA_GDM2_IDX) {
+ +		/* Active Ethernet uses channel zero on the PON MAC. */
+-+		airoha_fe_set(eth, REG_GDM_FWD_CFG(port->id),
+++		airoha_fe_set(qdma->eth, REG_GDM_FWD_CFG(port->id),
+ +			      GDM_PAD_EN_MASK | GDM_STRIP_CRC_MASK | GDM_DROP_CRC_ERR_MASK);
+-+		airoha_fe_wr(eth, REG_GDM_TXCHN_EN(port->id), BIT(0));
+-+		airoha_fe_wr(eth, REG_GDM_RXCHN_EN(port->id), BIT(0));
+-+		airoha_fe_clear(eth, REG_GDM_LPBK_CFG(port->id), LPBK_EN_MASK);
+-+		airoha_fe_clear(eth, REG_FE_VIP_PORT_EN, BIT(port->id));
+-+		airoha_fe_clear(eth, REG_FE_IFC_PORT_EN, BIT(port->id));
+++		airoha_fe_wr(qdma->eth, REG_GDM_TXCHN_EN(port->id), BIT(0));
+++		airoha_fe_wr(qdma->eth, REG_GDM_RXCHN_EN(port->id), BIT(0));
+++		airoha_fe_clear(qdma->eth, REG_GDM_LPBK_CFG(port->id), LPBK_EN_MASK);
+++		airoha_fe_clear(qdma->eth, REG_FE_VIP_PORT_EN, BIT(port->id));
+++		airoha_fe_clear(qdma->eth, REG_FE_IFC_PORT_EN, BIT(port->id));
+ +	}
+ +
+  	phylink_start(dev->phylink);
+@@ -71,7 +71,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	if (dev->eth->soc->version == 0x7563) {
+ +		/* GDM2 has separate MAC registers, but shares the CPU QDMA. */
+ +		if (port->id == AIROHA_GDM2_IDX)
+-+			dev->flags |= AIROHA_PRIV_F_WAN;
+++			set_bit(AIROHA_DEV_F_WAN, &dev->flags);
+  		airoha_dev_set_qdma(dev);
+  		return airoha_set_macaddr(dev, netdev->dev_addr);
+  	}
+diff --git a/target/linux/airoha/patches-6.18/955-net-airoha-add-an7563-ppe.patch b/target/linux/airoha/patches-6.18/955-net-airoha-add-an7563-ppe.patch
+index 9eb05f4f78..c392b313d3 100644
+--- a/target/linux/airoha/patches-6.18/955-net-airoha-add-an7563-ppe.patch
++++ b/target/linux/airoha/patches-6.18/955-net-airoha-add-an7563-ppe.patch
+@@ -7,9 +7,54 @@ AN7563 NPU interface is available.
+ 
+ Signed-off-by: Iscle <albertiscle9@gmail.com>
+ ---
++--- a/drivers/net/ethernet/airoha/airoha_eth.c
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c
++@@ -1982,8 +1982,7 @@ static int airoha_hw_init(struct platfor
++ 		airoha_fe_wr(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX),
++ 			     GDM_PAD_EN_MASK);
++ 
++-	if (eth->soc->version != 0x7563)
++-		err = airoha_ppe_init(eth);
+++	err = airoha_ppe_init(eth);
++ 
++ 	if (err)
++ 		goto error;
++@@ -2295,8 +2294,6 @@ static int airoha_dev_open(struct net_de
++ 	 */
++ 	qdma = airoha_qdma_deref(dev);
++ 	qdma_id = qdma - &qdma->eth->qdma[0];
++-	if (qdma->eth->soc->version == 0x7563)
++-		pse_port = FE_PSE_PORT_CDM1;
++ 
++ 	if (qdma->users > 1 && (airoha_fe_lro_is_enabled(qdma->eth, qdma_id) ||
++ 				(netdev->features & NETIF_F_LRO))) {
++@@ -3912,6 +3909,12 @@ static int airoha_tc_setup_qdisc_htb(str
++ static int airoha_dev_tc_setup(struct net_device *dev,
++ 			       enum tc_setup_type type, void *type_data)
++ {
+++	struct airoha_gdm_dev *gdm = netdev_priv(dev);
+++
+++	if (airoha_is_7563(gdm->eth) &&
+++	    (type == TC_SETUP_QDISC_ETS || type == TC_SETUP_QDISC_HTB))
+++		return -EOPNOTSUPP;
+++
++ 	switch (type) {
++ 	case TC_SETUP_QDISC_ETS:
++ 		return airoha_tc_setup_qdisc_ets(dev, type_data);
++@@ -4174,8 +4177,9 @@ static int airoha_alloc_gdm_device(struc
++ 	netdev->features |= AIROHA_HW_FEATURES;
++ 	netdev->vlan_features = AIROHA_HW_FEATURES;
++ 	if (eth->soc->version == 0x7563) {
++-		netdev->hw_features = 0;
+++		netdev->hw_features = NETIF_F_HW_TC;
++ 		netdev->features &= ~(AIROHA_HW_FEATURES | NETIF_F_LRO);
+++		netdev->features |= NETIF_F_HW_TC;
++ 		netdev->vlan_features = 0;
++ 	}
++ 	SET_NETDEV_DEV(netdev, eth->dev);
+ --- a/drivers/net/ethernet/airoha/airoha_eth.h
+ +++ b/drivers/net/ethernet/airoha/airoha_eth.h
+-@@ -687,6 +687,11 @@
++@@ -730,6 +730,11 @@ static inline bool airoha_is_7581(struct
+  	return eth->soc->version == 0x7581;
+  }
+  
+@@ -21,19 +66,9 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  static inline bool airoha_is_7583(struct airoha_eth *eth)
+  {
+  	return eth->soc->version == 0x7583;
+---- a/drivers/net/ethernet/airoha/airoha_regs.h
+-+++ b/drivers/net/ethernet/airoha/airoha_regs.h
+-@@ -285,6 +285,7 @@
+- #define PPE_IP_PROTO_CHK_IPV6_MASK		GENMASK(15, 0)
+- 
+- #define REG_PPE_TB_CFG(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x21c)
+-+#define PPE_TB_CFG_FIN_FAST_RP_MASK		BIT(27)
+- #define PPE_SRAM_TB_NUM_ENTRY_MASK		GENMASK(26, 24)
+- #define PPE_TB_CFG_KEEPALIVE_MASK		GENMASK(13, 12)
+- #define PPE_TB_CFG_AGE_TCP_FIN_MASK		BIT(11)
+ --- a/drivers/net/ethernet/airoha/airoha_ppe.c
+ +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+-@@ -42,7 +42,7 @@
++@@ -41,7 +41,7 @@ static int airoha_ppe_get_num_stats_entr
+  	if (!IS_ENABLED(CONFIG_NET_AIROHA_FLOW_STATS))
+  		return -EOPNOTSUPP;
+  
+@@ -42,7 +77,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  		return -EOPNOTSUPP;
+  
+  	return PPE_STATS_NUM_ENTRIES;
+-@@ -61,11 +61,16 @@
++@@ -60,11 +60,16 @@ static int airoha_ppe_get_total_num_stat
+  	return num_stats;
+  }
+  
+@@ -60,7 +95,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  }
+  
+  u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe)
+-@@ -138,8 +143,8 @@
++@@ -137,8 +142,8 @@ void airoha_ppe_set_xmit_frame_size(stru
+  
+  static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
+  {
+@@ -71,7 +106,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	struct airoha_eth *eth = ppe->eth;
+  	int i, sram_num_stats_entries;
+  
+-@@ -151,6 +156,7 @@
++@@ -150,6 +155,7 @@ static void airoha_ppe_hw_init(struct ai
+  	if (sram_num_stats_entries > 0)
+  		sram_ppe_num_data_entries -= sram_num_stats_entries;
+  	sram_ppe_num_data_entries =
+@@ -79,7 +114,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  		PPE_RAM_NUM_ENTRIES_SHIFT(sram_ppe_num_data_entries);
+  
+  	for (i = 0; i < eth->soc->num_ppe; i++) {
+-@@ -397,6 +403,9 @@
++@@ -396,6 +402,9 @@ static int airoha_ppe_foe_entry_prepare(
+  			 * on port id otherwise.
+  			 */
+  			channel = dsa_port >= 0 ? dsa_port : port->id;
+@@ -89,7 +124,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  			channel = channel % AIROHA_NUM_QOS_CHANNELS;
+  			priority = rt_tos2priority(dsfield);
+  			priority = priority % AIROHA_NUM_QOS_QUEUES;
+-@@ -406,10 +415,14 @@
++@@ -405,10 +414,14 @@ static int airoha_ppe_foe_entry_prepare(
+  			val |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, pse_port) |
+  			       FIELD_PREP(AIROHA_FOE_IB2_DSCP, dsfield) |
+  			       AIROHA_FOE_IB2_PSE_QOS;
+@@ -105,7 +140,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  				val |= AIROHA_FOE_IB2_FAST_PATH;
+  			if (dsa_port >= 0)
+  				val |= FIELD_PREP(AIROHA_FOE_IB2_NBQ,
+-@@ -696,7 +709,7 @@
++@@ -695,7 +708,7 @@ airoha_ppe_foe_get_entry_locked(struct a
+  
+  	if (hash < sram_num_entries) {
+  		u32 *hwe = ppe->foe + hash * sizeof(struct airoha_foe_entry);
+@@ -114,7 +149,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  		struct airoha_eth *eth = ppe->eth;
+  		u32 val;
+  		int i;
+-@@ -751,7 +764,7 @@
++@@ -750,7 +763,7 @@ static bool airoha_ppe_foe_compare_entry
+  static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 hash)
+  {
+  	struct airoha_foe_entry *hwe = ppe->foe + hash * sizeof(*hwe);
+@@ -123,7 +158,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	u32 *ptr = (u32 *)hwe, val;
+  	int i;
+  
+-@@ -790,12 +803,12 @@
++@@ -789,12 +802,12 @@ static int airoha_ppe_foe_commit_entry(s
+  	rcu_read_lock();
+  
+  	npu = rcu_dereference(eth->npu);
+@@ -138,16 +173,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  		airoha_ppe_foe_flow_stats_update(ppe, npu, hwe, hash);
+  
+  	if (hash < sram_num_entries)
+-@@ -1397,8 +1410,6 @@
+- 	int i, err = 0;
+- 
+- 	for (i = 0; i < sram_num_entries; i++) {
+--		int err;
+--
+- 		memset(&hwe[i], 0, sizeof(*hwe));
+- 		err = airoha_ppe_foe_commit_sram_entry(ppe, i);
+- 		if (err)
+-@@ -1498,7 +1509,7 @@
++@@ -1497,7 +1508,7 @@ int airoha_ppe_setup_tc_block_cb(struct
+  
+  	mutex_lock(&flow_offload_mutex);
+  
+@@ -156,11 +182,10 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  		err = airoha_ppe_offload_setup(eth);
+  	if (!err)
+  		err = airoha_ppe_flow_offload_cmd(eth, type_data);
+-@@ -1601,6 +1612,35 @@
+- 	put_device(eth->dev);
++@@ -1601,6 +1612,35 @@ void airoha_ppe_put_dev(struct airoha_pp
+  }
+  EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
+-+
++ 
+ +static void airoha_ppe_an7563_init(struct airoha_ppe *ppe)
+ +{
+ +	struct airoha_eth *eth = ppe->eth;
+@@ -189,10 +214,11 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+ +		     PPE_FLOW_CFG_IP6_5T_ROUTE_MASK | PPE_FLOW_CFG_IP6_3T_ROUTE_MASK);
+ +	airoha_fe_set(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
+ +}
+- 
+++
+  int airoha_ppe_init(struct airoha_eth *eth)
+  {
+-@@ -1663,6 +1703,9 @@
++ 	int foe_size, err, ppe_num_stats_entries;
++@@ -1662,6 +1702,9 @@ int airoha_ppe_init(struct airoha_eth *e
+  	if (err)
+  		goto error_l2_flow_table_destroy;
+  
+@@ -202,61 +228,25 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
+  	return 0;
+  
+  error_l2_flow_table_destroy:
+-@@ -1681,6 +1724,11 @@
+- 		return;
++@@ -1681,6 +1724,11 @@ void airoha_ppe_deinit(struct airoha_eth
+  
+  	mutex_lock(&flow_offload_mutex);
+-+
++ 
+ +	if (airoha_is_7563(eth)) {
+ +		airoha_fe_clear(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_EN_MASK);
+ +		airoha_fe_wr(eth, REG_PPE_PPE_FLOW_CFG(0), 0);
+ +	}
+- 
+++
+  	npu = rcu_replace_pointer(eth->npu, NULL,
+  				  lockdep_is_held(&flow_offload_mutex));
+---- a/drivers/net/ethernet/airoha/airoha_eth.c
+-+++ b/drivers/net/ethernet/airoha/airoha_eth.c
+-@@ -1924,8 +1924,7 @@
+- 		airoha_fe_wr(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX),
+- 			     GDM_PAD_EN_MASK);
+- 
+--	if (eth->soc->version != 0x7563)
+--		err = airoha_ppe_init(eth);
+-+	err = airoha_ppe_init(eth);
+- 
+- 	if (err)
+- 		goto error;
+-@@ -2227,8 +2226,7 @@
+- 	struct airoha_gdm_port *port = dev->port;
+- 	struct airoha_eth *eth = dev->eth;
+- 	struct airoha_qdma *qdma;
+--	u32 pse_port = eth->soc->version == 0x7563 ?
+--		       FE_PSE_PORT_CDM1 : FE_PSE_PORT_PPE1;
+-+	u32 pse_port = FE_PSE_PORT_PPE1;
+- 	int err, qdma_id;
++ 	if (npu) {
++--- a/drivers/net/ethernet/airoha/airoha_regs.h
+++++ b/drivers/net/ethernet/airoha/airoha_regs.h
++@@ -285,6 +285,7 @@
++ #define PPE_IP_PROTO_CHK_IPV6_MASK		GENMASK(15, 0)
+  
+- 	/* HW LRO is configured on the QDMA and it is shared between
+-@@ -3821,6 +3819,12 @@
+- static int airoha_dev_tc_setup(struct net_device *dev,
+- 			       enum tc_setup_type type, void *type_data)
+- {
+-+	struct airoha_gdm_dev *gdm = netdev_priv(dev);
+-+
+-+	if (airoha_is_7563(gdm->eth) &&
+-+	    (type == TC_SETUP_QDISC_ETS || type == TC_SETUP_QDISC_HTB))
+-+		return -EOPNOTSUPP;
+-+
+- 	switch (type) {
+- 	case TC_SETUP_QDISC_ETS:
+- 		return airoha_tc_setup_qdisc_ets(dev, type_data);
+-@@ -4083,8 +4087,9 @@
+- 	netdev->features |= AIROHA_HW_FEATURES;
+- 	netdev->vlan_features = AIROHA_HW_FEATURES;
+- 	if (eth->soc->version == 0x7563) {
+--		netdev->hw_features = 0;
+-+		netdev->hw_features = NETIF_F_HW_TC;
+- 		netdev->features &= ~(AIROHA_HW_FEATURES | NETIF_F_LRO);
+-+		netdev->features |= NETIF_F_HW_TC;
+- 		netdev->vlan_features = 0;
+- 	}
+- 	SET_NETDEV_DEV(netdev, eth->dev);
++ #define REG_PPE_TB_CFG(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x21c)
+++#define PPE_TB_CFG_FIN_FAST_RP_MASK		BIT(27)
++ #define PPE_SRAM_TB_NUM_ENTRY_MASK		GENMASK(26, 24)
++ #define PPE_TB_CFG_KEEPALIVE_MASK		GENMASK(13, 12)
++ #define PPE_TB_CFG_AGE_TCP_FIN_MASK		BIT(11)
+-- 
+2.47.3
+

@@ -1,0 +1,88 @@
+From 455a3cc52d7c8d04e319e2c02ebfc294324a861d Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabrmail@gmail.com>
+Date: Sun, 8 Nov 2026 17:45:39 +0000
+Subject: [PATCH 113/162] luci-app-amneziawg-menu: render the same in every
+ theme
+
+Argon drops list markers and section padding, so the setup steps ran
+together edge to edge and the plain .btn links were hard to read.
+Give the list and the button rows their own spacing and markers, and
+use cbi-button-neutral for the links.
+
+The "no interfaces yet" text never showed in any theme: E() takes a
+Node in the attribute position as attributes, so pass {} first.
+---
+ .../config/luci-app-amneziawg-menu/Makefile   |  2 +-
+ .../resources/view/amneziawg-menu/overview.js | 25 +++++++++++--------
+ 2 files changed, 15 insertions(+), 12 deletions(-)
+
+diff --git a/package/network/config/luci-app-amneziawg-menu/Makefile b/package/network/config/luci-app-amneziawg-menu/Makefile
+index 9c3a9da575..c893162318 100644
+--- a/package/network/config/luci-app-amneziawg-menu/Makefile
++++ b/package/network/config/luci-app-amneziawg-menu/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=luci-app-amneziawg-menu
+ PKG_VERSION:=1
+-PKG_RELEASE:=1
++PKG_RELEASE:=2
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ LUCI_TITLE:=LuCI menu entry for AmneziaWG
+diff --git a/package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js b/package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js
+index a44f60ba3e..083d9cc465 100644
+--- a/package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js
++++ b/package/network/config/luci-app-amneziawg-menu/htdocs/luci-static/resources/view/amneziawg-menu/overview.js
+@@ -17,6 +17,9 @@ function zoneOf(name) {
+ 	return zone ? zone.name : null;
+ }
+ 
++/* themes differ: Argon drops list markers and section padding */
++var BOX = 'padding:0.5rem 1rem 1rem';
++
+ function freeName() {
+ 	for (var i = 0; ; i++)
+ 		if (!uci.get('network', 'awg' + i))
+@@ -74,28 +77,28 @@ return view.extend({
+ 				E('th', { 'class': 'th' }, _('Server')),
+ 				E('th', { 'class': 'th' }, _('Firewall zone'))
+ 			])
+-		].concat(rows)) : E('p', E('em', _('There are no AmneziaWG interfaces yet.')));
++		].concat(rows)) : E('p', {}, E('em', _('There are no AmneziaWG interfaces yet.')));
+ 
+ 		return E('div', { 'class': 'cbi-map' }, [
+ 			E('h2', _('AmneziaWG')),
+ 			E('div', { 'class': 'cbi-map-descr' }, _('AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG.')),
+ 			E('div', { 'class': 'cbi-section' }, [
+ 				list,
+-				E('div', { 'class': 'right' }, [
+-					E('a', { 'class': 'btn', 'href': L.url('admin/status/amneziawg') }, _('Status')), ' ',
+-					E('a', { 'class': 'btn', 'href': L.url('admin/network/network') }, _('Interfaces'))
++				E('div', { 'class': 'right', 'style': BOX }, [
++					E('a', { 'class': 'btn cbi-button cbi-button-neutral', 'href': L.url('admin/status/amneziawg') }, _('Status')), ' ',
++					E('a', { 'class': 'btn cbi-button cbi-button-neutral', 'href': L.url('admin/network/network') }, _('Interfaces'))
+ 				])
+ 			]),
+ 			E('div', { 'class': 'cbi-section' }, [
+ 				E('h3', _('New client')),
+-				E('ol', [
+-					E('li', _('Create the interface: %s appears in Network → Interfaces, in the wan firewall zone.').format(name)),
+-					E('li', _('Click Edit next to %s.').format(name)),
+-					E('li', _('On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings.')),
+-					E('li', _('On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel.')),
+-					E('li', _('Click Save & Apply.'))
++				E('ol', { 'style': 'margin:0;padding:0.5rem 1rem 0.5rem 2.5rem' }, [
++					E('li', { 'style': 'list-style-type:decimal' }, _('Create the interface: %s appears in Network → Interfaces, in the wan firewall zone.').format(name)),
++					E('li', { 'style': 'list-style-type:decimal' }, _('Click Edit next to %s.').format(name)),
++					E('li', { 'style': 'list-style-type:decimal' }, _('On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings.')),
++					E('li', { 'style': 'list-style-type:decimal' }, _('On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel.')),
++					E('li', { 'style': 'list-style-type:decimal' }, _('Click Save & Apply.'))
+ 				]),
+-				E('div', { 'class': 'right' }, E('button', {
++				E('div', { 'class': 'right', 'style': BOX }, E('button', {
+ 					'class': 'btn cbi-button-add',
+ 					'click': ui.createHandlerFn(this, 'handleCreate', name)
+ 				}, _('Create interface %s').format(name)))
+-- 
+2.47.3
+

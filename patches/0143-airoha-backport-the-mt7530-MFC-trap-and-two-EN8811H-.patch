@@ -1,0 +1,104 @@
+From ad1fed32c3c02ea2d5782f67ff0cd8cc122b0b3d Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 28 Nov 2026 21:11:11 +0000
+Subject: [PATCH 143/162] airoha: backport the mt7530 MFC trap and two EN8811H
+ fixes from v7.4
+
+a58b221496dd (STP BPDUs reach the CPU; AN7563 added), daf0972d38e9 and 64adb67e4568.
+---
+ ...p-frames-to-conduit-in-MFC-on-EN7581.patch | 39 +++++++++++++++++++
+ ...11h-firmware-size-check-and-clk-init.patch | 36 +++++++++++++++++
+ 2 files changed, 75 insertions(+)
+ create mode 100644 target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch
+ create mode 100644 target/linux/airoha/patches-6.18/992-v7.4-net-phy-air_en8811h-firmware-size-check-and-clk-init.patch
+
+diff --git a/target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch b/target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch
+new file mode 100644
+index 0000000000..0477202bde
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch
+@@ -0,0 +1,39 @@
++From: Tao Gong <gongtao0607@gmail.com>
++Subject: [PATCH] net: dsa: mt7530: trap frames to conduit in MFC on EN7581 and AN7583
++
++On EN7581, STP BPDUs received on switch user ports never reach the CPU.
++
++Like MT7531 and MT7988, EN7581 and AN7583 only set the CPU port bitmap
++in MT7531_CFC and are skipped by mt753x_conduit_state_change(). On
++EN7581 this is not enough: trapped BPDUs reach the CPU only when
++MT7530_CPU_EN and MT7530_CPU_PORT are also set in MT753X_MFC. Add
++EN7581 and AN7583 to mt753x_conduit_state_change().
++
++[pabragin: also AN7563, whose switch is set up like EN7581 here]
++
++Fixes: 2b0229f67932 ("net: dsa: mt7530: Add EN7581 support")
++Fixes: d76556db10bf ("net: dsa: mt7530: Add AN7583 support")
++Acked-by: Lorenzo Bianconi <lorenzo.bianconi@oss.qualcomm.com>
++Signed-off-by: Tao Gong <gongtao0607@gmail.com>
++Link: https://patch.msgid.link/20261022205649.2351696-1-gongtao0607@gmail.com
++Signed-off-by: Paolo Abeni <pabeni@redhat.com>
++---
++--- a/drivers/net/dsa/mt7530.c
+++++ b/drivers/net/dsa/mt7530.c
++@@ -3319,10 +3319,14 @@
++ 
++ 	/* Set the CPU port to trap frames to for MT7530. Trapped frames will be
++ 	 * forwarded to the numerically smallest CPU port whose conduit
++-	 * interface is up.
+++	 * interface is up. On EN7581, trapped BPDUs do not reach the CPU port
+++	 * without this, even with the CPU port bitmap set. AN7583 and AN7563
+++	 * are set up the same way as EN7581.
++ 	 */
++ 	if (priv->id != ID_MT7530 && priv->id != ID_MT7621 &&
++-	    priv->id != ID_EN7528)
+++	    priv->id != ID_EN7528 &&
+++	    priv->id != ID_EN7581 && priv->id != ID_AN7583 &&
+++	    priv->id != ID_AN7563)
++ 		return;
++ 
++ 	mask = BIT(cpu_dp->index);
+diff --git a/target/linux/airoha/patches-6.18/992-v7.4-net-phy-air_en8811h-firmware-size-check-and-clk-init.patch b/target/linux/airoha/patches-6.18/992-v7.4-net-phy-air_en8811h-firmware-size-check-and-clk-init.patch
+new file mode 100644
+index 0000000000..9fae87f24b
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/992-v7.4-net-phy-air_en8811h-firmware-size-check-and-clk-init.patch
+@@ -0,0 +1,36 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] net: phy: air_en8811h: firmware size check and clk_init_data init
++
++Two small fixes from Linux v7.4, folded for this tree:
++
++- daf0972d38e9 ("net: phy: air_en8811h: refuse a firmware blob that is
++  not a multiple of 4"): air_write_buf() reads 4 bytes per step and ran
++  past the end of a truncated blob.
++- 64adb67e4568 ("net: phy: air_en8811h: Make sure clk_init_data is fully
++  initialized"): the parent members of clk_init_data were left as stack
++  garbage.
++---
++--- a/drivers/net/phy/air_en8811h.c
+++++ b/drivers/net/phy/air_en8811h.c
++@@ -431,6 +431,12 @@
++ {
++ 	int saved_page;
++ 	int ret = 0;
+++
+++	if (fw->size % 4) {
+++		phydev_err(phydev, "firmware size %zu is not a multiple of 4\n",
+++			   fw->size);
+++		return -EINVAL;
+++	}
++ 
++ 	saved_page = phy_select_page(phydev, AIR_PHY_PAGE_EXTENDED_4);
++ 
++@@ -896,7 +902,7 @@
++ 
++ static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
++ {
++-	struct clk_init_data init;
+++	struct clk_init_data init = {};
++ 	int ret;
++ 
++ 	if (!IS_ENABLED(CONFIG_COMMON_CLK))
+-- 
+2.47.3
+

@@ -1,0 +1,49 @@
+From de80d232b293a7b2ed4ccedad8a7f761c6a09a72 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 24 Oct 2026 15:58:12 +0000
+Subject: [PATCH 092/162] airoha: an7563: Xiaomi BE5000: luci-app-xray in the
+ VPN image
+
+Add luci-app-xray and kmod-nft-tproxy to the VPN image. The service
+starts transparent proxying of br-lan as soon as it runs, so ship it
+disabled once, like https-dns-proxy.
+---
+ .../etc/uci-defaults/14_xiaomi-be5000-xray-off      | 13 +++++++++++++
+ target/linux/airoha/image/an7563.mk                 |  1 +
+ 2 files changed, 14 insertions(+)
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/uci-defaults/14_xiaomi-be5000-xray-off
+
+diff --git a/target/linux/airoha/an7563/base-files/etc/uci-defaults/14_xiaomi-be5000-xray-off b/target/linux/airoha/an7563/base-files/etc/uci-defaults/14_xiaomi-be5000-xray-off
+new file mode 100644
+index 0000000000..2999bff000
+--- /dev/null
++++ b/target/linux/airoha/an7563/base-files/etc/uci-defaults/14_xiaomi-be5000-xray-off
+@@ -0,0 +1,13 @@
++. /lib/functions.sh
++
++# luci-app-xray starts transparent proxying of the LAN as soon as it runs.
++# Ship it stopped: the owner turns it on in LuCI. Only once, so that later
++# upgrades keep the choice (sysupgrade carries disabled services over by itself).
++[ "$(board_name)" = xiaomi,be5000 ] || exit 0
++[ -x /etc/init.d/xray_core ] || exit 0
++[ "$(uci -q get xray_core.@general[0].be5000_shipped_off)" = 1 ] && exit 0
++/etc/init.d/xray_core disable
++uci -q get xray_core.@general[0] >/dev/null || uci add xray_core general >/dev/null
++uci set xray_core.@general[0].be5000_shipped_off=1
++uci commit xray_core
++exit 0
+diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
+index ea671bf5b1..5bb3088c96 100644
+--- a/target/linux/airoha/image/an7563.mk
++++ b/target/linux/airoha/image/an7563.mk
+@@ -45,6 +45,7 @@ define Device/xiaomi_be5000-full
+   DEVICE_PACKAGES += kmod-amneziawg amneziawg-tools luci-proto-amneziawg \
+ 	luci-i18n-amneziawg-ru zapret luci-app-zapret \
+ 	https-dns-proxy luci-app-https-dns-proxy pbr luci-app-pbr amnezia-xray-core \
++	luci-app-xray kmod-nft-tproxy \
+ 	$(foreach lang,$(XIAOMI_BE5000_LUCI_LANGS),luci-i18n-https-dns-proxy-$(lang) \
+ 		luci-i18n-pbr-$(lang))
+   SUPPORTED_DEVICES := xiaomi,be5000
+-- 
+2.47.3
+

@@ -1,0 +1,34 @@
+From 8677b706c7d4dae6331648277bdac16f7c419003 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sun, 22 Nov 2026 08:55:17 +0000
+Subject: [PATCH 127/162] feeds: update PassWall, PassWall2 and their packages
+
+PassWall and PassWall2 to their 26.11.11-1 releases, passwall_packages to the latest commit.
+---
+ feeds.conf.default                                          | 6 +++---
+ ...-10-thermal-drivers-airoha-Add-support-for-AN7563.patch} | 0
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+ rename target/linux/airoha/patches-6.18/{402-08-thermal-drivers-airoha-Add-support-for-AN7563.patch => 402-10-thermal-drivers-airoha-Add-support-for-AN7563.patch} (100%)
+
+diff --git a/feeds.conf.default b/feeds.conf.default
+index 3c72b3278e..3483891bbd 100644
+--- a/feeds.conf.default
++++ b/feeds.conf.default
+@@ -11,7 +11,7 @@ src-git zapret https://github.com/remittor/zapret-openwrt.git^1b04a87558ec7965bf
+ src-git podkop https://github.com/itdoginfo/podkop.git^da8bd40983aaab4d29614d38c8d6214d0a217e3e
+ src-git youtubeUnblock https://github.com/Waujito/youtubeUnblock.git^ac46b81abb03b839a524036982f4a8eb5fb2faf9
+ src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git^31339d53b454f575082dc4e16510c96858e01921
+-src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^b094b79c32ac4e4de3113a5c44971c6182eee535
+-src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git^aada0ff42f2437b35be36b44acbb462be35306e0
+-src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git^dd77a236c7ee46b2b3899e1951668fdc88c13c57
++src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^a880c9046f8bd5d2d4f1fb6b8f2e70968c463322
++src-git passwall https://github.com/Openwrt-Passwall/openwrt-passwall.git^5f03390adf4561c2375def4b5406645ecf3f96a9
++src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git^24baf7cffdb34272adb8f8b31d6ad901596c3f61
+ src-git openclash https://github.com/vernesong/OpenClash.git^e553e82e01c697aefbe1555261a503f425e00ccd
+diff --git a/target/linux/airoha/patches-6.18/402-08-thermal-drivers-airoha-Add-support-for-AN7563.patch b/target/linux/airoha/patches-6.18/402-10-thermal-drivers-airoha-Add-support-for-AN7563.patch
+similarity index 100%
+rename from target/linux/airoha/patches-6.18/402-08-thermal-drivers-airoha-Add-support-for-AN7563.patch
+rename to target/linux/airoha/patches-6.18/402-10-thermal-drivers-airoha-Add-support-for-AN7563.patch
+-- 
+2.47.3
+

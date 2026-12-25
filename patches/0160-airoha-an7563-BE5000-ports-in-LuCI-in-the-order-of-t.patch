@@ -1,0 +1,98 @@
+From ed640f28ad17d8353215ebfa8800156121d07293 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Fri, 4 Dec 2026 23:51:02 +0000
+Subject: [PATCH 160/162] airoha: an7563: BE5000 ports in LuCI in the order of
+ the case
+
+The LuCI port status sorts the ports by name: eth1, lan1, lan2, lan3.
+On the back of the BE5000 the sockets read "4" (the 2.5G port), "3",
+"2", "1" from left to right.
+
+Patch LuCI to take the order from a "port_order" list in board.json
+when there is one (luci-base hands it to the view, luci-mod-status
+sorts by it), and write that list for the BE5000: eth1, lan3, lan2,
+lan1. Ports that are not listed follow, sorted by name as before.
+---
+ ...-builtin-ports-order-from-board-json.patch | 21 +++++++++++++++++++
+ .../001-ports-order-from-board-json.patch     | 21 +++++++++++++++++++
+ .../an7563/base-files/etc/board.d/02_network  |  8 +++++++
+ 3 files changed, 50 insertions(+)
+ create mode 100644 feeds-patches/luci/modules/luci-base/patches/002-builtin-ports-order-from-board-json.patch
+ create mode 100644 feeds-patches/luci/modules/luci-mod-status/patches/001-ports-order-from-board-json.patch
+
+diff --git a/feeds-patches/luci/modules/luci-base/patches/002-builtin-ports-order-from-board-json.patch b/feeds-patches/luci/modules/luci-base/patches/002-builtin-ports-order-from-board-json.patch
+new file mode 100644
+index 0000000000..86074ed9ab
+--- /dev/null
++++ b/feeds-patches/luci/modules/luci-base/patches/002-builtin-ports-order-from-board-json.patch
+@@ -0,0 +1,21 @@
++diff --git a/root/usr/share/rpcd/ucode/luci b/root/usr/share/rpcd/ucode/luci
++index 73e9f86f..e0b24032 100644
++--- a/root/usr/share/rpcd/ucode/luci
+++++ b/root/usr/share/rpcd/ucode/luci
++@@ -750,6 +750,16 @@ const methods = {
++ 				}
++ 			}
++ 
+++			/* board.json can list the ports in the order they have on the case */
+++			if (type(board?.port_order) == 'array') {
+++				for (let port in ports) {
+++					let i = index(board.port_order, port.device);
+++
+++					if (i >= 0)
+++						port.order = i;
+++				}
+++			}
+++
++ 			return { result: ports };
++ 		}
++ 	},
+diff --git a/feeds-patches/luci/modules/luci-mod-status/patches/001-ports-order-from-board-json.patch b/feeds-patches/luci/modules/luci-mod-status/patches/001-ports-order-from-board-json.patch
+new file mode 100644
+index 0000000000..be2e2c6722
+--- /dev/null
++++ b/feeds-patches/luci/modules/luci-mod-status/patches/001-ports-order-from-board-json.patch
+@@ -0,0 +1,21 @@
++diff --git a/htdocs/luci-static/resources/view/status/include/29_ports.js b/htdocs/luci-static/resources/view/status/include/29_ports.js
++index 9ff30bb4..4ea62826 100644
++--- a/htdocs/luci-static/resources/view/status/include/29_ports.js
+++++ b/htdocs/luci-static/resources/view/status/include/29_ports.js
++@@ -462,8 +462,15 @@ return baseclass.extend({
++ 			}
++ 		}
++ 
+++		/* A board can give the ports the order they have on the case:
+++		 * getBuiltinEthernetPorts() hands it over as "order" */
+++		const port_rank = function(port) {
+++			return (port.order != null) ? +port.order : Infinity;
+++		};
+++
++ 		known_ports.sort(function(a, b) {
++-			return L.naturalCompare(a.device, b.device);
+++			return (port_rank(a) - port_rank(b)) ||
+++			       L.naturalCompare(a.device, b.device);
++ 		});
++ 
++ 		return E('div', { 'style': 'display:grid;grid-template-columns:repeat(auto-fit, minmax(70px, 1fr));margin-bottom:1em' }, known_ports.map(function(port) {
+diff --git a/target/linux/airoha/an7563/base-files/etc/board.d/02_network b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+index 56f99f7155..a9ec32646c 100644
+--- a/target/linux/airoha/an7563/base-files/etc/board.d/02_network
++++ b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
+@@ -27,6 +27,14 @@ an7563_setup_interfaces()
+ 		ucidef_set_interface_macaddr "lan" "$lan_mac"
+ 		ucidef_set_interface_macaddr "wan" "$wan_mac"
+ 		ucidef_set_label_macaddr "$wan_mac"
++		# The sockets on the back, left to right: "4" (2.5G), "3", "2", "1".
++		# The LuCI port status shows them in this order
++		json_add_array port_order
++		json_add_string "" eth1
++		json_add_string "" lan3
++		json_add_string "" lan2
++		json_add_string "" lan1
++		json_close_array
+ 		;;
+ 	*)
+ 		echo "Unsupported hardware. Network interfaces not initialized"
+-- 
+2.47.3
+

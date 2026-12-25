@@ -1,0 +1,360 @@
+From 1580a1713e142c0cec3ab9056f4d93eb2a12a69d Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Wed, 25 Nov 2026 19:26:00 +0000
+Subject: [PATCH 137/162] an7552-npu-firmware: take A-MSDU subframes in any
+ order, start the reorder on lasting disorder
+
+The MT7992 does not keep the subframes of an A-MSDU in order. A MediaTek
+client that uploads to one host and opens a connection to the router
+packs both into one A-MSDU, and the radio delivers the subframe for the
+access point itself before the first subframe of that MPDU. The replay
+check accepted a middle or last subframe only after the first one of its
+MPDU, so it rejected that subframe and Linux dropped it: with an upload
+running, the TCP SYN to the router (or to any address routed by it) was
+lost most of the time. junkim0215 reported it in issue #11 as a second
+connection that does not start.
+
+The replay check no longer depends on subframe order. Any subframe with
+a new PN opens its MPDU. The A-MSDU marker keeps the sequence number and
+which of the first and last subframes were seen (0x40000, 0x20000), so
+further subframes with the same sequence number and PN match in any
+order, while a second first or last subframe does not. A replayed first
+subframe still closes the MPDU, and so does a first subframe that looks
+like an LLC/SNAP header (0x80000): nothing of that MPDU follows. The
+function reads the PN and the marker once and writes them once; a first
+version of this change was 0.9 KB larger and cost core 0 8-20% of its
+upload rate.
+
+The reorder started for a station after 8 replay rejections within
+50 ms and ended after a second without a frame held. A MacBook gets one
+burst of 15-50 rejections shorter than 2 ms every few seconds of a fast
+upload. That started a session which then never ended, because the
+session also holds subframes that are only out of order inside their
+MPDU, and cost 35-60% more core 0 cycles for every frame: the upload fell
+from 1.5 to 1.1-1.3 Gbit/s after a few seconds. A session now starts
+after rejections at 3 moments at least 2 ms apart within 50 ms. An
+MT7986 client sending UDP to two addresses has rejections in 5-11 such
+2 ms slots of most 50 ms windows, the MacBook in one.
+
+Xiaomi BE5000, MT7986 client (GL-MT6000) on 5 GHz HE160:
+- 4 HTTP uploads to a wired host, 20 new TCP connections to the router
+  one second apart: 6-18 of 20 timed out before, 0 of 100 now; none
+  with the NPU off.
+- UDP 4x40 Mbit/s to two router addresses, reorder disabled: 16000-25000
+  rejections and 3-7% loss in 15 s. With a trigger of 4 moments the
+  session started 370-970 rejections late, with 3 it starts 15-150 late,
+  with 2 a session started on the MacBook. Final build: 39-353
+  rejections and 0.17-0.71% loss, the previous firmware in the same
+  session 21-547 and 0.05-1.9%.
+- TCP at 10 Mbit/s to the router next to a 350 Mbit/s PPE upload: no TCP
+  checksum errors in 3 runs of 40 s.
+MacBook (Wi-Fi 7, 160 MHz), iperf3 -P 4 upload to a wired host, 20 s:
+1.31-1.49 Gbit/s with a session in every run before, 1.41-1.62 Gbit/s
+and no session in 11 runs now. Host tests and the mutation check pass.
+
+Reported by junkim0215 in issue #11 of pabragin/xiaomi-be5000-openwrt.
+---
+ package/firmware/an7552-npu-firmware/Makefile |  2 +-
+ .../an7552-npu-firmware/src/README.md         | 18 +++-
+ .../an7552-npu-firmware/src/reorder.c.inc     | 17 +++-
+ .../an7552-npu-firmware/src/rx-security.c.inc | 96 ++++++++++---------
+ .../an7552-npu-firmware/src/tests/pn.c        | 54 +++++++++++
+ 5 files changed, 132 insertions(+), 55 deletions(-)
+
+diff --git a/package/firmware/an7552-npu-firmware/Makefile b/package/firmware/an7552-npu-firmware/Makefile
+index d0682fcecd..4f7c22fe40 100644
+--- a/package/firmware/an7552-npu-firmware/Makefile
++++ b/package/firmware/an7552-npu-firmware/Makefile
+@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=an7552-npu-firmware
+ PKG_VERSION:=1
+-PKG_RELEASE:=6
++PKG_RELEASE:=7
+ PKG_LICENSE:=MIT
+ PKG_LICENSE_FILES:=COPYING
+ PKG_BUILD_DEPENDS:=riscv32-elf-gcc/host
+diff --git a/package/firmware/an7552-npu-firmware/src/README.md b/package/firmware/an7552-npu-firmware/src/README.md
+index 3b8e4fe4f6..a69b18762c 100644
+--- a/package/firmware/an7552-npu-firmware/src/README.md
++++ b/package/firmware/an7552-npu-firmware/src/README.md
+@@ -83,16 +83,24 @@ delivers them in air order. A client sending one TID to several destination
+ addresses transmits interleaved sequence ranges, and MediaTek clients also
+ interleave the A-MSDU subframes of several MPDUs. Core 0 therefore reorders
+ before the replay checks (`reorder.c.inc`) for a station and TID whose frames
+-the replay check rejected 8 times within 50 ms, until a second passes with
+-every frame in sequence; other traffic takes the direct path. Frames in
++the replay check rejected at 3 moments at least 2 ms apart within 50 ms,
++until a second passes with every frame in sequence; other traffic takes the
++direct path. A single burst of rejections does not start it: a client that
++sends in sequence would lose a few frames to it, while reordering costs
++about a third more core 0 time for every frame. Frames in
+ sequence go straight on; otherwise the completion descriptor waits in a
+ 1536-entry pool (0x84298000..0x8429ffff, a 512-sequence window for each of
+ 8 sessions) until
+ its MPDU is complete (single MSDU, or first and last subframe) and next in
+ sequence, the window moves or 20 ms pass. Subframes leave sorted first,
+-middle..., last. The A-MSDU replay marker stays after the last subframe, so a
+-middle subframe delivered after the last one still matches its MPDU; a
+-second last subframe or a replayed MPDU does not. An RRO stop drops the pool
++middle..., last. The replay check does not depend on subframe order either:
++the radio can deliver a middle subframe after the last one, and a subframe
++addressed to the access point itself before the first one. Any subframe with
++a new PN opens its MPDU; the A-MSDU marker keeps the sequence number and which
++of the first and last subframes were seen, so further subframes with the same
++sequence number and PN match it in any order, while a second first or last
++subframe, a replayed MPDU or the rest of an MPDU with a bad first subframe
++does not. An RRO stop drops the pool
+ with the record queue. Counters are at NPU control words 0x7a0..0x7df.
+ 
+ The cores are Rocket (marchid 1, RV32IMAC) with a data cache each (64-byte
+diff --git a/package/firmware/an7552-npu-firmware/src/reorder.c.inc b/package/firmware/an7552-npu-firmware/src/reorder.c.inc
+index e8c211ad35..71861fbfc8 100644
+--- a/package/firmware/an7552-npu-firmware/src/reorder.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/reorder.c.inc
+@@ -9,7 +9,8 @@
+  * arrival order rejects those frames as replays.
+  *
+  * Most clients send in sequence, so reordering starts for a station and TID
+- * only after RO_TRIGGER replay rejections within RO_TRIGGER_WINDOW, and
++ * only after RO_TRIGGER replay rejections at least RO_TRIGGER_GAP apart
++ * within RO_TRIGGER_WINDOW, and
+  * stops after RO_QUIET without a frame out of sequence. Without a session a
+  * frame costs one load here.
+  *
+@@ -45,8 +46,9 @@
+ /* Subframes of an open A-MSDU follow within microseconds. */
+ #define RO_OPEN_TIMEOUT 686000U	/* an open A-MSDU closes after about 1 ms */
+ #define RO_IDLE 68600000U	/* sequence restart after about 100 ms idle */
+-#define RO_TRIGGER 8U		/* replay rejections that start a session */
++#define RO_TRIGGER 3U		/* replay rejections that start a session */
+ #define RO_TRIGGER_WINDOW 34300000U	/* ... within about 50 ms */
++#define RO_TRIGGER_GAP 1372000U	/* ... counted at most once in about 2 ms */
+ #define RO_QUIET 686000000U	/* a session ends after about 1 s in order */
+ #define RO_STATE_SRAM 0x3e901820U
+ #define RO_SN_MASK 4095U
+@@ -84,6 +86,7 @@ struct ro_state {
+ 	uint32_t busy;		/* sessions that hold frames or are ready */
+ 	uint32_t active;	/* sessions in use */
+ 	uint32_t rejects, reject_since;	/* replay rejections, trigger window */
++	uint32_t reject_last;	/* cycle count of the last rejection counted */
+ 	uint32_t last;		/* session of the previous frame */
+ 	uint32_t now;		/* cycle count read for the current frame */
+ 	struct ro_desc pending;
+@@ -320,7 +323,8 @@ static void ro_start(uint32_t key, uint32_t now)
+ }
+ 
+ /* The replay check rejected a frame the RRO did not mark: after
+- * RO_TRIGGER of them in a short time, reorder that station and TID.
++ * RO_TRIGGER of them spread over a short time (lasting disorder, not one
++ * burst), reorder that station and TID.
+  */
+ static void ro_rejected(struct pkt_view *view, const struct ro_desc *d)
+ {
+@@ -334,7 +338,14 @@ static void ro_rejected(struct pkt_view *view, const struct ro_desc *d)
+ 	if (!r->rejects || now - r->reject_since > RO_TRIGGER_WINDOW) {
+ 		r->rejects = 0;
+ 		r->reject_since = now;
++	} else if (now - r->reject_last < RO_TRIGGER_GAP) {
++		/* One burst counts once: a client that sends in sequence
++		 * loses a few frames at a rare disorder, while a session
++		 * would cost it a third of core 0 for every frame.
++		 */
++		return;
+ 	}
++	r->reject_last = now;
+ 	if (++r->rejects >= RO_TRIGGER) {
+ 		r->rejects = 0;
+ 		ro_start(key, now);
+diff --git a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+index 7c142e5a3e..cf02862faf 100644
+--- a/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
++++ b/package/firmware/an7552-npu-firmware/src/rx-security.c.inc
+@@ -9,7 +9,7 @@ __attribute__((noinline)) static uint32_t native_rx_security_view(struct pkt_vie
+ 					uint32_t *cookie, struct pn_cache *pc)
+ {
+ 	uint32_t d0, d1, d2, d4, offset = 32, fc = 0, seq = 0, tid = 0, wcid,
+-				 low, high, result, aggregate;
++				 low, high, result, aggregate, bad;
+ 	volatile uint32_t *entry;
+ 	if (length < 32)
+ 		return 0;
+@@ -54,6 +54,7 @@ __attribute__((noinline)) static uint32_t native_rx_security_view(struct pkt_vie
+ 	low = pv_get32(v, offset);
+ 	high = pv_byte(v, offset + 4) | (uint32_t)pv_byte(v, offset + 5) << 8;
+ 	aggregate = d4 & 3;
++	bad = 0;
+ 	if (aggregate == 3 && (d2 & (1U << 7))) {
+ 		uint32_t ethernet = offset + 16;
+ 		if (d1 & (1U << 17))
+@@ -64,55 +65,58 @@ __attribute__((noinline)) static uint32_t native_rx_security_view(struct pkt_vie
+ 				ethernet += 96;
+ 		}
+ 		ethernet += 2 * ((d2 >> 13) & 7);
+-		if (ethernet > length || length - ethernet < 14 ||
+-		    (pv_byte(v, ethernet) == 0xaa && pv_byte(v, ethernet + 1) == 0xaa &&
+-		     pv_byte(v, ethernet + 2) == 3 && !pv_byte(v, ethernet + 3) &&
+-		     !pv_byte(v, ethernet + 4) && !pv_byte(v, ethernet + 5))) {
+-			ES(40 + tid, 0);
+-			return (wcid << 4) | 2;
+-		}
+-	}
+-	if (aggregate && aggregate != 3) {
+-		uint32_t marker = EG(40 + tid);
+-
+-		/* The marker stays after the last subframe, marked closed: the
+-		 * radio can deliver a middle subframe after the last one. Same
+-		 * sequence number and PN as the MPDU accepted last, so it
+-		 * belongs to it. A closed MPDU takes no second last subframe;
+-		 * the next MPDU or single MSDU replaces the marker.
++		/* A first subframe that looks like an LLC/SNAP header: A-MSDU
++		 * injection. The MPDU is dropped.
+ 		 */
+-		result = ((marker & ~0x20000U) == (0x10000 | (seq >> 4)) &&
+-			  !(aggregate == 1 && (marker & 0x20000)) &&
+-			  EG(4 + tid * 2) == low &&
+-			  EG(5 + tid * 2) == high) ?
+-				 1 :
+-				 0;
+-		if (aggregate == 1 && result)
+-			ES(40 + tid, marker | 0x20000);
+-	} else {
+-		if (pc) {
+-			/* pn_compare() on the cached entry; key word checked above. */
+-			uint32_t old_low = EG(4 + tid * 2), old_high = EG(5 + tid * 2);
++		bad = ethernet > length || length - ethernet < 14 ||
++		      (pv_byte(v, ethernet) == 0xaa && pv_byte(v, ethernet + 1) == 0xaa &&
++		       pv_byte(v, ethernet + 2) == 3 && !pv_byte(v, ethernet + 3) &&
++		       !pv_byte(v, ethernet + 4) && !pv_byte(v, ethernet + 5));
++	}
++	/* A-MSDU subframes share the sequence number and PN of their MPDU.
++	 * The radio does not keep them in order: MediaTek clients interleave
++	 * the subframes of several MPDUs, a middle subframe can come after the
++	 * last one, and a subframe for the access point itself can come before
++	 * the first one. So any subframe with a new PN opens its MPDU, and the
++	 * marker (0x10000 | sequence) records which subframes of it were seen:
++	 * 0x40000 the first, 0x20000 the last, 0x80000 a bad first one. Further
++	 * subframes of that MPDU need the same sequence number and PN; middles
++	 * are taken in any order, a second first or last subframe is not, nor
++	 * anything after a bad first one. A replayed first subframe closes the
++	 * MPDU for all its subframes.
++	 */
++	{
++		uint32_t old_low = EG(4 + tid * 2), old_high = EG(5 + tid * 2);
++		uint32_t old_marker = EG(40 + tid), marker = old_marker;
++		uint32_t seen = aggregate == 3 ? 0x40000 :
++				aggregate == 1 ? 0x20000 : 0;
+ 
+-			if (tid > 16 || high > 65535)
+-				result = 3;
+-			else if (high < old_high ||
+-				 (high == old_high && low <= old_low))
+-				result = 0;
+-			else {
+-				ES(4 + tid * 2, low);
+-				ES(5 + tid * 2, high);
+-				ES(40 + tid, 0);
+-				result = 1;
+-			}
++		if (aggregate && (marker & 0x10000) &&
++		    (marker & 0xfff) == (seq >> 4) &&
++		    low == old_low && high == old_high) {
++			result = !bad && !(marker & (seen | 0x80000));
++			if (result)
++				marker |= seen;
++			else if (bad)
++				marker |= 0x80000;
++			else if (aggregate == 3)
++				marker = 0;
++		} else if (high > old_high ||
++			   (high == old_high && low > old_low)) {
++			ES(4 + tid * 2, low);
++			ES(5 + tid * 2, high);
++			result = !bad;
++			marker = aggregate ? 0x10000 | (seq >> 4) | seen |
++						     (bad ? 0x80000 : 0) :
++					     0;
+ 		} else {
+-			result = pn_compare(wcid, tid, low, high);
++			result = 0;
++			if (aggregate == 3)
++				/* A replayed MPDU: none of its subframes may follow. */
++				marker = 0;
+ 		}
+-		if (aggregate == 3 && result == 1)
+-			ES(40 + tid, 0x10000 | (seq >> 4));
+-		else if (aggregate == 3)
+-			/* A replayed MPDU: none of its subframes may follow. */
+-			ES(40 + tid, 0);
++		if (marker != old_marker)
++			ES(40 + tid, marker);
+ 	}
+ 	*cookie = EG(1);
+ 	return (wcid << 4) | (result == 1 ? 1 : 2);
+diff --git a/package/firmware/an7552-npu-firmware/src/tests/pn.c b/package/firmware/an7552-npu-firmware/src/tests/pn.c
+index b1b50f816f..63ee5bf690 100644
+--- a/package/firmware/an7552-npu-firmware/src/tests/pn.c
++++ b/package/firmware/an7552-npu-firmware/src/tests/pn.c
+@@ -165,5 +165,59 @@ int main(void)
+ 	packet[16] = 3;
+ 	put32(packet + 48, 5);
+ 	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	/* A subframe can come before the first one of its MPDU. */
++	put32(packet + 48, 6);
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[16] = 1;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[16] = 3;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	/* A second first subframe is a replay and closes the MPDU. */
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	/* A bad first subframe after an early middle closes the MPDU too. */
++	put32(packet + 48, 7);
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[64] = 0xaa;
++	packet[65] = 0xaa;
++	packet[66] = 3;
++	packet[16] = 3;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[64] = 2;
++	packet[65] = 0;
++	packet[66] = 0;
++	packet[16] = 1;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	/* A bad first subframe with a new PN: nothing of its MPDU follows. */
++	put32(packet + 48, 8);
++	packet[64] = 0xaa;
++	packet[65] = 0xaa;
++	packet[66] = 3;
++	packet[16] = 3;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[64] = 2;
++	packet[65] = 0;
++	packet[66] = 0;
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[16] = 1;
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	/* Any subframe opens a new MPDU; one last subframe per MPDU. */
++	put32(packet + 48, 9);
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	assert(native_rx_security(packet, 128, &cookie) == 0x32);
++	packet[16] = 2;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	packet[16] = 3;
++	assert(native_rx_security(packet, 128, &cookie) == 0x31);
++	/* An older PN is refused in every position. */
++	put32(packet + 48, 8);
++	for (packet[16] = 0; packet[16] < 4; packet[16]++)
++		assert(native_rx_security(packet, 128, &cookie) == 0x32);
+ 	puts("PASS: PN replay/duplicate/carry, TID isolation, key revocation/reset, bounds and command ordering");
+ }
+-- 
+2.47.3
+

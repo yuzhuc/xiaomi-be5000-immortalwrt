@@ -1,0 +1,915 @@
+From 383865e2ac7db6c3693c3bba7dbe18115d66b776 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 24 Oct 2026 16:14:18 +0000
+Subject: [PATCH 095/162] luci-app-an7552-npu, luci-app-be5000-temp,
+ luci-app-amneziawg-menu: all image languages
+
+Add Ukrainian, Simplified Chinese, German, Spanish, French and Brazilian
+Portuguese next to Russian. The NPU page now gives the speed of traffic
+to the router itself with the current NPU firmware (~450 Mbit/s) and
+suggests turning the NPU off only for the fastest VPN.
+---
+ .../po/de/amneziawg-menu.po                   | 47 +++++++++++++++++++
+ .../po/es/amneziawg-menu.po                   | 47 +++++++++++++++++++
+ .../po/fr/amneziawg-menu.po                   | 47 +++++++++++++++++++
+ .../po/pt_BR/amneziawg-menu.po                | 47 +++++++++++++++++++
+ .../po/ru/amneziawg-menu.po                   |  1 +
+ .../po/uk/amneziawg-menu.po                   | 47 +++++++++++++++++++
+ .../po/zh_Hans/amneziawg-menu.po              | 47 +++++++++++++++++++
+ .../config/luci-app-an7552-npu/Makefile       |  2 +-
+ .../luci-static/resources/view/an7552-npu.js  |  4 +-
+ .../luci-app-an7552-npu/po/de/an7552-npu.po   | 38 +++++++++++++++
+ .../luci-app-an7552-npu/po/es/an7552-npu.po   | 38 +++++++++++++++
+ .../luci-app-an7552-npu/po/fr/an7552-npu.po   | 38 +++++++++++++++
+ .../po/pt_BR/an7552-npu.po                    | 38 +++++++++++++++
+ .../luci-app-an7552-npu/po/ru/an7552-npu.po   | 13 ++---
+ .../po/templates/an7552-npu.pot               | 13 ++---
+ .../luci-app-an7552-npu/po/uk/an7552-npu.po   | 38 +++++++++++++++
+ .../po/zh_Hans/an7552-npu.po                  | 38 +++++++++++++++
+ .../luci-app-be5000-temp/po/de/be5000-temp.po | 17 +++++++
+ .../luci-app-be5000-temp/po/es/be5000-temp.po | 17 +++++++
+ .../luci-app-be5000-temp/po/fr/be5000-temp.po | 17 +++++++
+ .../po/pt_BR/be5000-temp.po                   | 17 +++++++
+ .../luci-app-be5000-temp/po/ru/be5000-temp.po |  1 +
+ .../po/templates/be5000-temp.pot              |  4 +-
+ .../luci-app-be5000-temp/po/uk/be5000-temp.po | 17 +++++++
+ .../po/zh_Hans/be5000-temp.po                 | 17 +++++++
+ 25 files changed, 628 insertions(+), 22 deletions(-)
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/de/amneziawg-menu.po
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/es/amneziawg-menu.po
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/fr/amneziawg-menu.po
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/pt_BR/amneziawg-menu.po
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/uk/amneziawg-menu.po
+ create mode 100644 package/network/config/luci-app-amneziawg-menu/po/zh_Hans/amneziawg-menu.po
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
+ create mode 100644 package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po
+ create mode 100644 package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po
+
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/de/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/de/amneziawg-menu.po
+new file mode 100644
+index 0000000000..9669f917d0
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/de/amneziawg-menu.po
+@@ -0,0 +1,47 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: de\n"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr "AmneziaWG wird als Netzwerkschnittstelle eingerichtet. Die Einstellungen stehen unter „Netzwerk → Schnittstellen“, Handshakes und Verkehr unter „Status → AmneziaWG“."
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr "Es gibt noch keine AmneziaWG-Schnittstellen."
++
++msgid "State"
++msgstr "Zustand"
++
++msgid "Peers"
++msgstr "Partner"
++
++msgid "Server"
++msgstr "Server"
++
++msgid "Firewall zone"
++msgstr "Firewall-Zone"
++
++msgid "none"
++msgstr "keine"
++
++msgid "New client"
++msgstr "Neuer Client"
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr "Schnittstelle anlegen: %s erscheint unter „Netzwerk → Schnittstellen“ in der Firewall-Zone wan."
++
++msgid "Click Edit next to %s."
++msgstr "Klicken Sie neben %s auf „Bearbeitung“."
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr "Klicken Sie im Reiter „Allgemeine Einstellungen“ auf Load configuration…, wählen Sie die .conf-Datei (in der AmneziaVPN-App: die Verbindung im Format AmneziaWG native format teilen) und klicken Sie auf Import settings."
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr "Bearbeiten Sie im Reiter Peers den Partner und schalten Sie Route Allowed IPs ein: mit AllowedIPs = 0.0.0.0/0 geht der gesamte Verkehr in den Tunnel."
++
++msgid "Click Save & Apply."
++msgstr "Klicken Sie auf „Speichern & Anwenden“."
++
++msgid "Create interface %s"
++msgstr "Schnittstelle %s anlegen"
++
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/es/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/es/amneziawg-menu.po
+new file mode 100644
+index 0000000000..f5c97084c8
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/es/amneziawg-menu.po
+@@ -0,0 +1,47 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: es\n"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr "AmneziaWG se configura como una interfaz de red. Sus ajustes están en «Red → Interfaces»; los handshakes y el tráfico, en «Estado → AmneziaWG»."
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr "Todavía no hay interfaces AmneziaWG."
++
++msgid "State"
++msgstr "Estado"
++
++msgid "Peers"
++msgstr "Pares"
++
++msgid "Server"
++msgstr "Servidor"
++
++msgid "Firewall zone"
++msgstr "Zona del cortafuegos"
++
++msgid "none"
++msgstr "ninguna"
++
++msgid "New client"
++msgstr "Nuevo cliente"
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr "Cree la interfaz: %s aparecerá en «Red → Interfaces», en la zona del cortafuegos wan."
++
++msgid "Click Edit next to %s."
++msgstr "Haga clic en «Editar» junto a %s."
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr "En la pestaña «Configuración general» haga clic en Load configuration…, elija el archivo .conf (en la app AmneziaVPN: comparta la conexión en el formato AmneziaWG native format) y haga clic en Import settings."
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr "En la pestaña Peers edite el par y active Route Allowed IPs: con AllowedIPs = 0.0.0.0/0 todo el tráfico va por el túnel."
++
++msgid "Click Save & Apply."
++msgstr "Haga clic en «Guardar y aplicar»."
++
++msgid "Create interface %s"
++msgstr "Crear interfaz %s"
++
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/fr/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/fr/amneziawg-menu.po
+new file mode 100644
+index 0000000000..f2d4731375
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/fr/amneziawg-menu.po
+@@ -0,0 +1,47 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: fr\n"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr "AmneziaWG se configure comme une interface réseau. Ses réglages sont dans « Réseau → Interfaces », les handshakes et le trafic dans « État → AmneziaWG »."
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr "Il n’y a pas encore d’interface AmneziaWG."
++
++msgid "State"
++msgstr "État"
++
++msgid "Peers"
++msgstr "Pairs"
++
++msgid "Server"
++msgstr "Serveur"
++
++msgid "Firewall zone"
++msgstr "Zone du pare-feu"
++
++msgid "none"
++msgstr "aucune"
++
++msgid "New client"
++msgstr "Nouveau client"
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr "Créez l’interface : %s apparaît dans « Réseau → Interfaces », dans la zone de pare-feu wan."
++
++msgid "Click Edit next to %s."
++msgstr "Cliquez sur « Éditer » à côté de %s."
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr "Dans l’onglet « Réglages généraux », cliquez sur Load configuration…, choisissez le fichier .conf (dans l’application AmneziaVPN : partagez la connexion au format AmneziaWG native format) et cliquez sur Import settings."
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr "Dans l’onglet Peers, modifiez le pair et activez Route Allowed IPs : avec AllowedIPs = 0.0.0.0/0, tout le trafic passe par le tunnel."
++
++msgid "Click Save & Apply."
++msgstr "Cliquez sur « Enregistrer et Appliquer »."
++
++msgid "Create interface %s"
++msgstr "Créer l’interface %s"
++
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/pt_BR/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/pt_BR/amneziawg-menu.po
+new file mode 100644
+index 0000000000..41c55a31fa
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/pt_BR/amneziawg-menu.po
+@@ -0,0 +1,47 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: pt_BR\n"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr "O AmneziaWG é configurado como uma interface de rede. As configurações ficam em “Rede → Interfaces”; os handshakes e o tráfego, em “Status → AmneziaWG”."
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr "Ainda não há interfaces AmneziaWG."
++
++msgid "State"
++msgstr "Estado"
++
++msgid "Peers"
++msgstr "Pares"
++
++msgid "Server"
++msgstr "Servidor"
++
++msgid "Firewall zone"
++msgstr "Zona do firewall"
++
++msgid "none"
++msgstr "nenhuma"
++
++msgid "New client"
++msgstr "Novo cliente"
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr "Crie a interface: %s aparece em “Rede → Interfaces”, na zona de firewall wan."
++
++msgid "Click Edit next to %s."
++msgstr "Clique em “Editar” ao lado de %s."
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr "Na aba “Configurações gerais”, clique em Load configuration…, escolha o arquivo .conf (no app AmneziaVPN: compartilhe a conexão no formato AmneziaWG native format) e clique em Import settings."
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr "Na aba Peers, edite o par e ative Route Allowed IPs: com AllowedIPs = 0.0.0.0/0 todo o tráfego vai pelo túnel."
++
++msgid "Click Save & Apply."
++msgstr "Clique em “Salvar & Aplicar”."
++
++msgid "Create interface %s"
++msgstr "Criar interface %s"
++
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po
+index 2e1e3eaa45..168ac262de 100644
+--- a/package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po
++++ b/package/network/config/luci-app-amneziawg-menu/po/ru/amneziawg-menu.po
+@@ -44,3 +44,4 @@ msgstr "Нажмите «Сохранить и применить»."
+ 
+ msgid "Create interface %s"
+ msgstr "Создать интерфейс %s"
++
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/uk/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/uk/amneziawg-menu.po
+new file mode 100644
+index 0000000000..9263fd5d57
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/uk/amneziawg-menu.po
+@@ -0,0 +1,47 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: uk\n"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr "AmneziaWG налаштовується як мережевий інтерфейс. Його налаштування — у «Мережа → Інтерфейси», рукостискання і трафік — у «Стан → AmneziaWG»."
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr "Інтерфейсів AmneziaWG ще немає."
++
++msgid "State"
++msgstr "Стан"
++
++msgid "Peers"
++msgstr "Піри"
++
++msgid "Server"
++msgstr "Сервер"
++
++msgid "Firewall zone"
++msgstr "Зона брандмауера"
++
++msgid "none"
++msgstr "немає"
++
++msgid "New client"
++msgstr "Новий клієнт"
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr "Створіть інтерфейс: %s з’явиться в «Мережа → Інтерфейси», у зоні брандмауера wan."
++
++msgid "Click Edit next to %s."
++msgstr "Натисніть «Редагувати» біля %s."
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr "На вкладці «Загальні налаштування» натисніть Load configuration…, виберіть файл .conf (у застосунку AmneziaVPN: поділіться підключенням у форматі AmneziaWG native format) і натисніть Import settings."
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr "На вкладці Peers відкрийте пір і увімкніть Route Allowed IPs: з AllowedIPs = 0.0.0.0/0 у тунель піде весь трафік."
++
++msgid "Click Save & Apply."
++msgstr "Натисніть «Зберегти і застосувати»."
++
++msgid "Create interface %s"
++msgstr "Створити інтерфейс %s"
++
+diff --git a/package/network/config/luci-app-amneziawg-menu/po/zh_Hans/amneziawg-menu.po b/package/network/config/luci-app-amneziawg-menu/po/zh_Hans/amneziawg-menu.po
+new file mode 100644
+index 0000000000..85880cd27d
+--- /dev/null
++++ b/package/network/config/luci-app-amneziawg-menu/po/zh_Hans/amneziawg-menu.po
+@@ -0,0 +1,47 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: zh_Hans\n"
++
++msgid "AmneziaWG is set up as a network interface. Its settings are in Network → Interfaces, the handshakes and the traffic in Status → AmneziaWG."
++msgstr "AmneziaWG 以网络接口的形式配置。其设置位于“网络 → 接口”，握手和流量位于“状态 → AmneziaWG”。"
++
++msgid "There are no AmneziaWG interfaces yet."
++msgstr "还没有 AmneziaWG 接口。"
++
++msgid "State"
++msgstr "状态"
++
++msgid "Peers"
++msgstr "对端"
++
++msgid "Server"
++msgstr "服务器"
++
++msgid "Firewall zone"
++msgstr "防火墙区域"
++
++msgid "none"
++msgstr "无"
++
++msgid "New client"
++msgstr "新客户端"
++
++msgid "Create the interface: %s appears in Network → Interfaces, in the wan firewall zone."
++msgstr "创建接口：%s 会出现在“网络 → 接口”中，位于 wan 防火墙区域。"
++
++msgid "Click Edit next to %s."
++msgstr "点击 %s 旁边的“编辑”。"
++
++msgid "On the General Settings tab click Load configuration…, choose the .conf file (in the AmneziaVPN app: share the connection in the AmneziaWG native format) and click Import settings."
++msgstr "在“通用设置”选项卡中点击 Load configuration…，选择 .conf 文件（在 AmneziaVPN 应用中以 AmneziaWG native format 格式分享连接），然后点击 Import settings。"
++
++msgid "On the Peers tab edit the peer and turn on Route Allowed IPs: with AllowedIPs = 0.0.0.0/0 all traffic goes into the tunnel."
++msgstr "在 Peers 选项卡中编辑对端并开启 Route Allowed IPs：AllowedIPs = 0.0.0.0/0 时所有流量都会进入隧道。"
++
++msgid "Click Save & Apply."
++msgstr "点击“保存并应用”。"
++
++msgid "Create interface %s"
++msgstr "创建接口 %s"
++
+diff --git a/package/network/config/luci-app-an7552-npu/Makefile b/package/network/config/luci-app-an7552-npu/Makefile
+index fbd9f89183..bdc06d504d 100644
+--- a/package/network/config/luci-app-an7552-npu/Makefile
++++ b/package/network/config/luci-app-an7552-npu/Makefile
+@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
+ 
+ PKG_NAME:=luci-app-an7552-npu
+ PKG_VERSION:=1
+-PKG_RELEASE:=2
++PKG_RELEASE:=3
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ LUCI_TITLE:=LuCI switch for the AN7552 Wi-Fi NPU offload
+diff --git a/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+index d237d3df19..9a4928b65b 100644
+--- a/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
++++ b/package/network/config/luci-app-an7552-npu/htdocs/luci-static/resources/view/an7552-npu.js
+@@ -7,9 +7,9 @@ return view.extend({
+ 		var m, s, o;
+ 
+ 		m = new form.Map('an7552-npu', _('Wi-Fi NPU acceleration'),
+-			_('With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at only about 150 Mbit/s.') + '<br /><br />' +
++			_('With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s.') + '<br /><br />' +
+ 			_('With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself.') + '<br /><br />' +
+-			_('Turn the NPU off if Wi-Fi clients go through a VPN on this router. Keep it on if the router only forwards traffic. Applying a change restarts Wi-Fi for a few seconds.'));
++			_('Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds.'));
+ 
+ 		s = m.section(form.NamedSection, 'settings', 'npu');
+ 
+diff --git a/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
+new file mode 100644
+index 0000000000..c83e41f530
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/de/an7552-npu.po
+@@ -0,0 +1,38 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: de\n"
++
++msgid "NPU acceleration"
++msgstr "NPU-Beschleunigung"
++
++msgid "Wi-Fi NPU acceleration"
++msgstr "WLAN-Beschleunigung durch die NPU"
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
++msgstr "Mit eingeschalteter NPU wird der Verkehr zwischen WLAN und den LAN-Ports in Hardware weitergeleitet, mit bis zu etwa 1,9 Gbit/s. Verkehr, den der Router selbst verarbeitet (VPN wie AmneziaWG oder Xray, zapret, Dateifreigaben und andere Dienste auf dem Router), erreicht die CPU dann mit etwa 450 Mbit/s."
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr "Mit ausgeschalteter NPU läuft der gesamte WLAN-Verkehr über die CPU: etwa 1,1 Gbit/s zwischen WLAN und den LAN-Ports, dafür bis zu etwa 900 Mbit/s für den Verkehr des Routers selbst."
++
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "Schalten Sie die NPU für das schnellste VPN auf diesem Router aus: AmneziaWG erreicht ohne sie etwa 250 Mbit/s, mit ihr etwa 210 Mbit/s. Sonst lassen Sie sie eingeschaltet. Beim Übernehmen einer Änderung startet das WLAN für einige Sekunden neu."
++
++msgid "Use the NPU"
++msgstr "NPU verwenden"
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr "Ein: schnellste Weiterleitung zwischen WLAN und den LAN-Ports. Aus: schnellstes VPN und schnellste Router-Dienste über WLAN."
++
++msgid "Wi-Fi latency"
++msgstr "WLAN-Latenz"
++
++msgid "Gaming mode"
++msgstr "Spielemodus"
++
++msgid "Lower ping while someone downloads. On: other devices keep a ping of about 8 ms during a download. Off: 16-20 ms, but peak download speed is about 10% higher."
++msgstr "Niedrigerer Ping, während jemand herunterlädt. Ein: andere Geräte behalten während eines Downloads einen Ping von etwa 8 ms. Aus: 16–20 ms, dafür ist die maximale Download-Geschwindigkeit etwa 10 % höher."
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr "Zugriff auf den Schalter der AN7552-NPU gewähren"
++
+diff --git a/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
+new file mode 100644
+index 0000000000..0bd392a205
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/es/an7552-npu.po
+@@ -0,0 +1,38 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: es\n"
++
++msgid "NPU acceleration"
++msgstr "Aceleración NPU"
++
++msgid "Wi-Fi NPU acceleration"
++msgstr "Aceleración de Wi-Fi por NPU"
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
++msgstr "Con la NPU activada, el tráfico entre el Wi-Fi y los puertos cableados se reenvía por hardware a hasta unos 1,9 Gbit/s. El tráfico que procesa el propio router (VPN como AmneziaWG o Xray, zapret, archivos compartidos y otros servicios del router) llega entonces a la CPU a unos 450 Mbit/s."
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr "Con la NPU desactivada, todo el tráfico Wi-Fi pasa por la CPU: unos 1,1 Gbit/s entre el Wi-Fi y los puertos cableados, pero hasta unos 900 Mbit/s para el tráfico del propio router."
++
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "Desactive la NPU para la VPN más rápida en este router: AmneziaWG da unos 250 Mbit/s sin ella y unos 210 Mbit/s con ella. En otros casos manténgala activada. Al aplicar un cambio, el Wi-Fi se reinicia durante unos segundos."
++
++msgid "Use the NPU"
++msgstr "Usar la NPU"
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr "Activado: reenvío más rápido entre el Wi-Fi y los puertos cableados. Desactivado: VPN y servicios del router más rápidos por Wi-Fi."
++
++msgid "Wi-Fi latency"
++msgstr "Latencia Wi-Fi"
++
++msgid "Gaming mode"
++msgstr "Modo juego"
++
++msgid "Lower ping while someone downloads. On: other devices keep a ping of about 8 ms during a download. Off: 16-20 ms, but peak download speed is about 10% higher."
++msgstr "Menos ping mientras alguien descarga. Activado: los demás dispositivos mantienen un ping de unos 8 ms durante una descarga. Desactivado: 16–20 ms, pero la velocidad máxima de descarga es un 10 % mayor."
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr "Conceder acceso al interruptor de la NPU AN7552"
++
+diff --git a/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
+new file mode 100644
+index 0000000000..23fcb809a2
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/fr/an7552-npu.po
+@@ -0,0 +1,38 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: fr\n"
++
++msgid "NPU acceleration"
++msgstr "Accélération NPU"
++
++msgid "Wi-Fi NPU acceleration"
++msgstr "Accélération Wi-Fi par la NPU"
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
++msgstr "NPU activée, le trafic entre le Wi-Fi et les ports filaires est transféré par le matériel jusqu’à environ 1,9 Gbit/s. Le trafic traité par le routeur lui-même (VPN comme AmneziaWG ou Xray, zapret, partage de fichiers et autres services du routeur) atteint alors le CPU à environ 450 Mbit/s."
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr "NPU désactivée, tout le trafic Wi-Fi passe par le CPU : environ 1,1 Gbit/s entre le Wi-Fi et les ports filaires, mais jusqu’à environ 900 Mbit/s pour le trafic du routeur lui-même."
++
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "Désactivez la NPU pour le VPN le plus rapide sur ce routeur : AmneziaWG atteint environ 250 Mbit/s sans elle et environ 210 Mbit/s avec elle. Sinon, laissez-la activée. L’application d’une modification redémarre le Wi-Fi pendant quelques secondes."
++
++msgid "Use the NPU"
++msgstr "Utiliser la NPU"
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr "Activé : transfert le plus rapide entre le Wi-Fi et les ports filaires. Désactivé : VPN et services du routeur les plus rapides en Wi-Fi."
++
++msgid "Wi-Fi latency"
++msgstr "Latence Wi-Fi"
++
++msgid "Gaming mode"
++msgstr "Mode jeu"
++
++msgid "Lower ping while someone downloads. On: other devices keep a ping of about 8 ms during a download. Off: 16-20 ms, but peak download speed is about 10% higher."
++msgstr "Ping plus faible pendant qu’un appareil télécharge. Activé : les autres appareils gardent un ping d’environ 8 ms pendant un téléchargement. Désactivé : 16–20 ms, mais le débit maximal de téléchargement est environ 10 % plus élevé."
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr "Accorder l’accès à l’interrupteur de la NPU AN7552"
++
+diff --git a/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
+new file mode 100644
+index 0000000000..28f1a4115d
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/pt_BR/an7552-npu.po
+@@ -0,0 +1,38 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: pt_BR\n"
++
++msgid "NPU acceleration"
++msgstr "Aceleração NPU"
++
++msgid "Wi-Fi NPU acceleration"
++msgstr "Aceleração do Wi-Fi pela NPU"
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
++msgstr "Com a NPU ligada, o tráfego entre o Wi-Fi e as portas cabeadas é encaminhado por hardware a até cerca de 1,9 Gbit/s. O tráfego processado pelo próprio roteador (VPN como AmneziaWG ou Xray, zapret, compartilhamento de arquivos e outros serviços do roteador) chega então à CPU a cerca de 450 Mbit/s."
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr "Com a NPU desligada, todo o tráfego Wi-Fi passa pela CPU: cerca de 1,1 Gbit/s entre o Wi-Fi e as portas cabeadas, mas até cerca de 900 Mbit/s para o tráfego do próprio roteador."
++
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "Desligue a NPU para a VPN mais rápida neste roteador: o AmneziaWG dá cerca de 250 Mbit/s sem ela e cerca de 210 Mbit/s com ela. Nos demais casos, mantenha-a ligada. Ao aplicar uma alteração, o Wi-Fi reinicia por alguns segundos."
++
++msgid "Use the NPU"
++msgstr "Usar a NPU"
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr "Ligado: encaminhamento mais rápido entre o Wi-Fi e as portas cabeadas. Desligado: VPN e serviços do roteador mais rápidos pelo Wi-Fi."
++
++msgid "Wi-Fi latency"
++msgstr "Latência do Wi-Fi"
++
++msgid "Gaming mode"
++msgstr "Modo jogo"
++
++msgid "Lower ping while someone downloads. On: other devices keep a ping of about 8 ms during a download. Off: 16-20 ms, but peak download speed is about 10% higher."
++msgstr "Ping menor enquanto alguém baixa arquivos. Ligado: os outros dispositivos mantêm um ping de cerca de 8 ms durante um download. Desligado: 16–20 ms, mas a velocidade máxima de download é cerca de 10% maior."
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr "Conceder acesso ao interruptor da NPU AN7552"
++
+diff --git a/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+index 3f833609ec..f49ff3f082 100644
+--- a/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
++++ b/package/network/config/luci-app-an7552-npu/po/ru/an7552-npu.po
+@@ -9,18 +9,14 @@ msgstr "Ускорение NPU"
+ msgid "Wi-Fi NPU acceleration"
+ msgstr "Ускорение Wi-Fi через NPU"
+ 
+-msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at only about 150 Mbit/s."
+-msgstr "Когда NPU включён, трафик между Wi-Fi и проводными портами пересылается аппаратно, со скоростью примерно до 1,9 Гбит/с. Но трафик, который обрабатывает сам роутер (VPN — AmneziaWG или Xray, zapret, общий доступ к файлам и другие службы на роутере), доходит до процессора только примерно на 150 Мбит/с."
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
++msgstr "Когда NPU включён, трафик между Wi-Fi и проводными портами пересылается аппаратно, со скоростью примерно до 1,9 Гбит/с. Трафик, который обрабатывает сам роутер (VPN — AmneziaWG или Xray, zapret, общий доступ к файлам и другие службы на роутере), доходит до процессора примерно на 450 Мбит/с."
+ 
+ msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
+ msgstr "Когда NPU выключен, весь трафик Wi-Fi идёт через процессор: примерно 1,1 Гбит/с между Wi-Fi и проводными портами, зато до ~900 Мбит/с для трафика самого роутера."
+ 
+-msgid "Turn the NPU off if Wi-Fi clients go through a VPN on this router. Keep it on if the router only forwards traffic. Applying a change restarts Wi-Fi for a few seconds."
+-msgstr "Выключите NPU, если устройства в Wi-Fi выходят в интернет через VPN на этом роутере. Оставьте включённым, если роутер только пересылает трафик. При применении изменения Wi-Fi перезапустится на несколько секунд."
+-
+-
+-
+-
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "Выключите NPU ради самого быстрого VPN на этом роутере: AmneziaWG без него даёт около 250 Мбит/с, с ним — около 210 Мбит/с. В остальных случаях оставьте его включённым. При применении изменения Wi-Fi перезапустится на несколько секунд."
+ 
+ msgid "Use the NPU"
+ msgstr "Использовать NPU"
+@@ -39,3 +35,4 @@ msgstr "Меньше пинг, пока кто-то качает. Включен
+ 
+ msgid "Grant access to the AN7552 NPU switch"
+ msgstr "Доступ к переключателю NPU AN7552"
++
+diff --git a/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+index 5edaec9c56..1a1791ff11 100644
+--- a/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
++++ b/package/network/config/luci-app-an7552-npu/po/templates/an7552-npu.pot
+@@ -1,7 +1,5 @@
+ msgid ""
+-msgstr ""
+-"Content-Type: text/plain; charset=UTF-8\n"
+-"Language: ru\n"
++msgstr "Content-Type: text/plain; charset=UTF-8"
+ 
+ msgid "NPU acceleration"
+ msgstr ""
+@@ -9,19 +7,15 @@ msgstr ""
+ msgid "Wi-Fi NPU acceleration"
+ msgstr ""
+ 
+-msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at only about 150 Mbit/s."
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
+ msgstr ""
+ 
+ msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
+ msgstr ""
+ 
+-msgid "Turn the NPU off if Wi-Fi clients go through a VPN on this router. Keep it on if the router only forwards traffic. Applying a change restarts Wi-Fi for a few seconds."
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
+ msgstr ""
+ 
+-
+-
+-
+-
+ msgid "Use the NPU"
+ msgstr ""
+ 
+@@ -39,3 +33,4 @@ msgstr ""
+ 
+ msgid "Grant access to the AN7552 NPU switch"
+ msgstr ""
++
+diff --git a/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
+new file mode 100644
+index 0000000000..2505b6bbf2
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/uk/an7552-npu.po
+@@ -0,0 +1,38 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: uk\n"
++
++msgid "NPU acceleration"
++msgstr "Прискорення NPU"
++
++msgid "Wi-Fi NPU acceleration"
++msgstr "Прискорення Wi-Fi через NPU"
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
++msgstr "Коли NPU увімкнено, трафік між Wi-Fi і дротовими портами пересилається апаратно, зі швидкістю приблизно до 1,9 Гбіт/с. Трафік, який обробляє сам роутер (VPN — AmneziaWG або Xray, zapret, спільний доступ до файлів та інші служби на роутері), доходить до процесора приблизно на 450 Мбіт/с."
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr "Коли NPU вимкнено, весь трафік Wi-Fi іде через процесор: приблизно 1,1 Гбіт/с між Wi-Fi і дротовими портами, зате до ~900 Мбіт/с для трафіку самого роутера."
++
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "Вимкніть NPU заради найшвидшого VPN на цьому роутері: AmneziaWG без нього дає близько 250 Мбіт/с, з ним — близько 210 Мбіт/с. В інших випадках залиште його увімкненим. Під час застосування зміни Wi-Fi перезапуститься на кілька секунд."
++
++msgid "Use the NPU"
++msgstr "Використовувати NPU"
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr "Увімкнено: найшвидша пересилка між Wi-Fi і дротовими портами. Вимкнено: найшвидші VPN і служби роутера через Wi-Fi."
++
++msgid "Wi-Fi latency"
++msgstr "Затримка Wi-Fi"
++
++msgid "Gaming mode"
++msgstr "Ігровий режим"
++
++msgid "Lower ping while someone downloads. On: other devices keep a ping of about 8 ms during a download. Off: 16-20 ms, but peak download speed is about 10% higher."
++msgstr "Менший пінг, поки хтось завантажує. Увімкнено: під час завантаження пінг інших пристроїв близько 8 мс. Вимкнено: 16–20 мс, зате максимальна швидкість завантаження приблизно на 10% вища."
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr "Доступ до перемикача NPU AN7552"
++
+diff --git a/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po b/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
+new file mode 100644
+index 0000000000..720221b0e5
+--- /dev/null
++++ b/package/network/config/luci-app-an7552-npu/po/zh_Hans/an7552-npu.po
+@@ -0,0 +1,38 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: zh_Hans\n"
++
++msgid "NPU acceleration"
++msgstr "NPU 加速"
++
++msgid "Wi-Fi NPU acceleration"
++msgstr "Wi-Fi NPU 加速"
++
++msgid "With the NPU on, traffic between Wi-Fi and the wired ports is forwarded in hardware at up to about 1.9 Gbit/s. Traffic that the router itself processes (VPN such as AmneziaWG or Xray, zapret, file sharing and other services on the router) then reaches the CPU at about 450 Mbit/s."
++msgstr "开启 NPU 时，Wi-Fi 与有线端口之间的流量由硬件转发，速度最高约 1.9 Gbit/s。由路由器自身处理的流量（AmneziaWG 或 Xray 等 VPN、zapret、文件共享以及路由器上的其他服务）到达 CPU 的速度约为 450 Mbit/s。"
++
++msgid "With the NPU off, all Wi-Fi traffic goes through the CPU: about 1.1 Gbit/s between Wi-Fi and the wired ports, but up to about 900 Mbit/s for traffic of the router itself."
++msgstr "关闭 NPU 时，所有 Wi-Fi 流量都经过 CPU：Wi-Fi 与有线端口之间约 1.1 Gbit/s，但路由器自身的流量最高可达约 900 Mbit/s。"
++
++msgid "Turn the NPU off for the fastest VPN on this router: AmneziaWG gives about 250 Mbit/s without it and about 210 Mbit/s with it. Keep it on otherwise. Applying a change restarts Wi-Fi for a few seconds."
++msgstr "若要让本路由器上的 VPN 最快，请关闭 NPU：AmneziaWG 关闭 NPU 时约 250 Mbit/s，开启时约 210 Mbit/s。其他情况请保持开启。应用更改时 Wi-Fi 会重启几秒钟。"
++
++msgid "Use the NPU"
++msgstr "使用 NPU"
++
++msgid "On: fastest forwarding between Wi-Fi and the wired ports. Off: fastest VPN and router services over Wi-Fi."
++msgstr "开启：Wi-Fi 与有线端口之间转发最快。关闭：通过 Wi-Fi 的 VPN 和路由器服务最快。"
++
++msgid "Wi-Fi latency"
++msgstr "Wi-Fi 延迟"
++
++msgid "Gaming mode"
++msgstr "游戏模式"
++
++msgid "Lower ping while someone downloads. On: other devices keep a ping of about 8 ms during a download. Off: 16-20 ms, but peak download speed is about 10% higher."
++msgstr "有人下载时降低延迟。开启：下载期间其他设备的延迟约 8 ms。关闭：16–20 ms，但峰值下载速度约高 10%。"
++
++msgid "Grant access to the AN7552 NPU switch"
++msgstr "允许访问 AN7552 NPU 开关"
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po
+new file mode 100644
+index 0000000000..d128938963
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/de/be5000-temp.po
+@@ -0,0 +1,17 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: de\n"
++
++msgid "CPU"
++msgstr "CPU"
++
++msgid "SoC"
++msgstr "SoC"
++
++msgid "Temperature"
++msgstr "Temperatur"
++
++msgid "Wi-Fi"
++msgstr "WLAN"
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po
+new file mode 100644
+index 0000000000..47a2bcb3ce
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/es/be5000-temp.po
+@@ -0,0 +1,17 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: es\n"
++
++msgid "CPU"
++msgstr "CPU"
++
++msgid "SoC"
++msgstr "SoC"
++
++msgid "Temperature"
++msgstr "Temperatura"
++
++msgid "Wi-Fi"
++msgstr "Wi-Fi"
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po
+new file mode 100644
+index 0000000000..a791146620
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/fr/be5000-temp.po
+@@ -0,0 +1,17 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: fr\n"
++
++msgid "CPU"
++msgstr "CPU"
++
++msgid "SoC"
++msgstr "SoC"
++
++msgid "Temperature"
++msgstr "Température"
++
++msgid "Wi-Fi"
++msgstr "Wi-Fi"
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po
+new file mode 100644
+index 0000000000..6ec1f707d2
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/pt_BR/be5000-temp.po
+@@ -0,0 +1,17 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: pt_BR\n"
++
++msgid "CPU"
++msgstr "CPU"
++
++msgid "SoC"
++msgstr "SoC"
++
++msgid "Temperature"
++msgstr "Temperatura"
++
++msgid "Wi-Fi"
++msgstr "Wi-Fi"
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
+index 6d0c77b8a2..df42be6cf0 100644
+--- a/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
++++ b/package/network/config/luci-app-be5000-temp/po/ru/be5000-temp.po
+@@ -14,3 +14,4 @@ msgstr "Температура"
+ 
+ msgid "Wi-Fi"
+ msgstr "Wi-Fi"
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot b/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
+index 563fbb4ca9..3caa8054c3 100644
+--- a/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
++++ b/package/network/config/luci-app-be5000-temp/po/templates/be5000-temp.pot
+@@ -1,6 +1,5 @@
+ msgid ""
+-msgstr ""
+-"Content-Type: text/plain; charset=UTF-8\n"
++msgstr "Content-Type: text/plain; charset=UTF-8"
+ 
+ msgid "CPU"
+ msgstr ""
+@@ -13,3 +12,4 @@ msgstr ""
+ 
+ msgid "Wi-Fi"
+ msgstr ""
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po
+new file mode 100644
+index 0000000000..26a280733d
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/uk/be5000-temp.po
+@@ -0,0 +1,17 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: uk\n"
++
++msgid "CPU"
++msgstr "Процесор"
++
++msgid "SoC"
++msgstr "Чип"
++
++msgid "Temperature"
++msgstr "Температура"
++
++msgid "Wi-Fi"
++msgstr "Wi-Fi"
++
+diff --git a/package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po b/package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po
+new file mode 100644
+index 0000000000..f1d059fcfd
+--- /dev/null
++++ b/package/network/config/luci-app-be5000-temp/po/zh_Hans/be5000-temp.po
+@@ -0,0 +1,17 @@
++msgid ""
++msgstr ""
++"Content-Type: text/plain; charset=UTF-8\n"
++"Language: zh_Hans\n"
++
++msgid "CPU"
++msgstr "CPU"
++
++msgid "SoC"
++msgstr "SoC"
++
++msgid "Temperature"
++msgstr "温度"
++
++msgid "Wi-Fi"
++msgstr "Wi-Fi"
++
+-- 
+2.47.3
+

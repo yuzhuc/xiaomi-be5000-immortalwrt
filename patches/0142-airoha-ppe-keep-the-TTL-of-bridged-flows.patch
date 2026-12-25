@@ -1,0 +1,47 @@
+From 4d6ae16c2153a8c238a8ae810baec0b671bf4bd9 Mon Sep 17 00:00:00 2001
+From: Pavel Bragin <pabragin@yandex.ru>
+Date: Sat, 28 Nov 2026 21:11:11 +0000
+Subject: [PATCH 142/162] airoha: ppe: keep the TTL of bridged flows
+
+L2 subflows inherit the IB1 bits of their bridge entry, which had the TTL decrement bit set, so bridged IP traffic left the PPE with its TTL decremented. From the xr1710g-openwrt tree.
+---
+ ...t-decrement-the-TTL-of-bridged-flows.patch | 27 +++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+ create mode 100644 target/linux/airoha/patches-6.18/990-net-airoha-ppe-do-not-decrement-the-TTL-of-bridged-flows.patch
+
+diff --git a/target/linux/airoha/patches-6.18/990-net-airoha-ppe-do-not-decrement-the-TTL-of-bridged-flows.patch b/target/linux/airoha/patches-6.18/990-net-airoha-ppe-do-not-decrement-the-TTL-of-bridged-flows.patch
+new file mode 100644
+index 0000000000..90dc330178
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/990-net-airoha-ppe-do-not-decrement-the-TTL-of-bridged-flows.patch
+@@ -0,0 +1,27 @@
++From: Pavel Bragin <pabragin@yandex.ru>
++Subject: [PATCH] net: airoha: ppe: do not decrement the TTL of bridged flows
++
++airoha_ppe_foe_entry_prepare() sets AIROHA_FOE_IB1_BIND_TTL for every
++entry type. An L2 (bridge) entry is never used as such: its IPv4/IPv6
++subflows copy its IB1 bits except the packet type and the UDP bit, so
++bridged IP traffic offloaded by the PPE left with its TTL decremented,
++as if routed.
++
++Set the TTL bit only for routed entries, as in the xr1710g-openwrt tree
++(960-net-airoha-do-not-decrement-TTL-on-bridge-flows.patch).
++---
++--- a/drivers/net/ethernet/airoha/airoha_ppe.c
+++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
++@@ -430,8 +430,10 @@
++ 	      FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP, l4proto == IPPROTO_UDP) |
++ 	      FIELD_PREP(AIROHA_FOE_IB1_BIND_VLAN_LAYER, data->vlan.num) |
++ 	      FIELD_PREP(AIROHA_FOE_IB1_BIND_VPM, data->vlan.num) |
++-	      FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, data->pppoe.num) |
++-	      AIROHA_FOE_IB1_BIND_TTL;
+++	      FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, data->pppoe.num);
+++	/* A bridged frame keeps its TTL: L2 subflows inherit these IB1 bits */
+++	if (type != PPE_PKT_TYPE_BRIDGE)
+++		val |= AIROHA_FOE_IB1_BIND_TTL;
++ 	hwe->ib1 = val;
++ 
++ 	val = FIELD_PREP(AIROHA_FOE_IB2_PORT_AG, 0x1f);
+-- 
+2.47.3
+
