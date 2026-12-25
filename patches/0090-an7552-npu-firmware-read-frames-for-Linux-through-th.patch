@@ -1,8 +1,7 @@
 From 18914a329aaedc8240ba71596a81e1eea9a92db3 Mon Sep 17 00:00:00 2001
 From: Pavel Bragin <pabragin@yandex.ru>
 Date: Sat, 24 Oct 2026 15:21:54 +0000
-Subject: [PATCH 090/162] an7552-npu-firmware: read frames for Linux through
- the cached alias again
+Subject: [PATCH 090/162] an7552-npu-firmware: read frames for Linux through the cached alias again (re-land)
 
 Bring back 2e80a4ce27: the AmneziaWG hang with the NPU on that got it
 reverted was the PPE binding bridged flows to local addresses, fixed in
