@@ -1,7 +1,7 @@
-From d321b8aa9dab4324c704f3739f346c7e33161c96 Mon Sep 17 00:00:00 2001
+From e3b1909563762bb6bac033d421f5a142ff5960ff Mon Sep 17 00:00:00 2001
 From: Ray Liu <ray.xy.liu@gmail.com>
 Date: Fri, 25 Sep 2026 05:46:06 +0200
-Subject: [PATCH 019/162] airoha: add AN7563 and Xiaomi BE5000 support
+Subject: [PATCH] airoha: add AN7563 and Xiaomi BE5000 support
 
 Add the AN7563/AN7552 subtarget with the shared SoC description,
 evaluation board and Xiaomi BE5000. The dual Cortex-A53 cluster runs in
@@ -50,12 +50,35 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
  create mode 100644 target/linux/airoha/dts/an7563-xiaomi-be5000.dts
  create mode 100644 target/linux/airoha/dts/an7563.dtsi
  create mode 100644 target/linux/airoha/image/an7563.mk
+---
+ package/boot/uboot-airoha/Makefile            |   8 +
+ ...iroha-an7563-add-Xiaomi-BE5000-board.patch | 180 ++++++
+ target/linux/airoha/Makefile                  |   2 +-
+ .../an7563/base-files/etc/board.d/02_network  |  31 +
+ .../an7563/base-files/lib/upgrade/platform.sh |  20 +
+ target/linux/airoha/an7563/config-6.18        | 361 +++++++++++
+ target/linux/airoha/an7563/target.mk          |  11 +
+ target/linux/airoha/dts/an7563-evb.dts        |  78 +++
+ .../linux/airoha/dts/an7563-xiaomi-be5000.dts | 206 ++++++
+ target/linux/airoha/dts/an7563.dtsi           | 589 ++++++++++++++++++
+ target/linux/airoha/image/Makefile            |   1 +
+ target/linux/airoha/image/an7563.mk           |  30 +
+ 12 files changed, 1516 insertions(+), 1 deletion(-)
+ create mode 100644 package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
+ create mode 100644 target/linux/airoha/an7563/base-files/etc/board.d/02_network
+ create mode 100644 target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
+ create mode 100644 target/linux/airoha/an7563/config-6.18
+ create mode 100644 target/linux/airoha/an7563/target.mk
+ create mode 100644 target/linux/airoha/dts/an7563-evb.dts
+ create mode 100644 target/linux/airoha/dts/an7563-xiaomi-be5000.dts
+ create mode 100644 target/linux/airoha/dts/an7563.dtsi
+ create mode 100644 target/linux/airoha/image/an7563.mk
 
 diff --git a/package/boot/uboot-airoha/Makefile b/package/boot/uboot-airoha/Makefile
-index 9ba558c98d..eef96547fb 100644
+index a417284..40333e6 100644
 --- a/package/boot/uboot-airoha/Makefile
 +++ b/package/boot/uboot-airoha/Makefile
-@@ -88,8 +88,16 @@ define U-Boot/an7563_rfb
+@@ -95,8 +95,16 @@ define U-Boot/an7563_rfb
    BUILD_SUBTARGET:=an7563
  endef
  
@@ -70,11 +93,11 @@ index 9ba558c98d..eef96547fb 100644
  	an7563_rfb \
 +	an7563_xiaomi_be5000 \
  	an7581_gemtek_w1700k \
+ 	an7581_gemtek_xr1710g \
  	an7581_nokia_valyrian \
- 	an7581_nokia_xg-040g-md \
 diff --git a/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
 new file mode 100644
-index 0000000000..9e184f3422
+index 0000000..9e184f3
 --- /dev/null
 +++ b/package/boot/uboot-airoha/patches/610-airoha-an7563-add-Xiaomi-BE5000-board.patch
 @@ -0,0 +1,180 @@
@@ -259,21 +282,21 @@ index 0000000000..9e184f3422
 +-- 
 +2.43.0
 diff --git a/target/linux/airoha/Makefile b/target/linux/airoha/Makefile
-index caab51ed40..84d1afaafe 100644
+index e62c02c..b02b305 100644
 --- a/target/linux/airoha/Makefile
 +++ b/target/linux/airoha/Makefile
 @@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
  ARCH:=arm
  BOARD:=airoha
  BOARDNAME:=Airoha ARM
--SUBTARGETS:=en7523 an7581 an7583
-+SUBTARGETS:=en7523 an7563 an7581 an7583
+-SUBTARGETS:=en7523 an7581 an7583 an7589
++SUBTARGETS:=en7523 an7563 an7581 an7583 an7589
  FEATURES:=dt dt-overlay squashfs nand ramdisk gpio
  
  KERNEL_PATCHVER:=6.18
 diff --git a/target/linux/airoha/an7563/base-files/etc/board.d/02_network b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
 new file mode 100644
-index 0000000000..5584349569
+index 0000000..5584349
 --- /dev/null
 +++ b/target/linux/airoha/an7563/base-files/etc/board.d/02_network
 @@ -0,0 +1,31 @@
@@ -310,7 +333,7 @@ index 0000000000..5584349569
 +exit 0
 diff --git a/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh b/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
 new file mode 100644
-index 0000000000..bfb9d7b627
+index 0000000..bfb9d7b
 --- /dev/null
 +++ b/target/linux/airoha/an7563/base-files/lib/upgrade/platform.sh
 @@ -0,0 +1,20 @@
@@ -336,7 +359,7 @@ index 0000000000..bfb9d7b627
 +}
 diff --git a/target/linux/airoha/an7563/config-6.18 b/target/linux/airoha/an7563/config-6.18
 new file mode 100644
-index 0000000000..eaed5de3dc
+index 0000000..eaed5de
 --- /dev/null
 +++ b/target/linux/airoha/an7563/config-6.18
 @@ -0,0 +1,361 @@
@@ -703,7 +726,7 @@ index 0000000000..eaed5de3dc
 +# CONFIG_NET_DSA_MT7530_MDIO is not set
 diff --git a/target/linux/airoha/an7563/target.mk b/target/linux/airoha/an7563/target.mk
 new file mode 100644
-index 0000000000..081848cb51
+index 0000000..081848c
 --- /dev/null
 +++ b/target/linux/airoha/an7563/target.mk
 @@ -0,0 +1,11 @@
@@ -720,7 +743,7 @@ index 0000000000..081848cb51
 +endef
 diff --git a/target/linux/airoha/dts/an7563-evb.dts b/target/linux/airoha/dts/an7563-evb.dts
 new file mode 100644
-index 0000000000..f705434c6c
+index 0000000..f705434
 --- /dev/null
 +++ b/target/linux/airoha/dts/an7563-evb.dts
 @@ -0,0 +1,78 @@
@@ -804,7 +827,7 @@ index 0000000000..f705434c6c
 +};
 diff --git a/target/linux/airoha/dts/an7563-xiaomi-be5000.dts b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
 new file mode 100644
-index 0000000000..ee198608fb
+index 0000000..ee19860
 --- /dev/null
 +++ b/target/linux/airoha/dts/an7563-xiaomi-be5000.dts
 @@ -0,0 +1,206 @@
@@ -1016,7 +1039,7 @@ index 0000000000..ee198608fb
 +};
 diff --git a/target/linux/airoha/dts/an7563.dtsi b/target/linux/airoha/dts/an7563.dtsi
 new file mode 100644
-index 0000000000..de10342ca6
+index 0000000..de10342
 --- /dev/null
 +++ b/target/linux/airoha/dts/an7563.dtsi
 @@ -0,0 +1,589 @@
@@ -1610,7 +1633,7 @@ index 0000000000..de10342ca6
 +	};
 +};
 diff --git a/target/linux/airoha/image/Makefile b/target/linux/airoha/image/Makefile
-index 52fcaaad54..b412b0297c 100644
+index 3827180..125533a 100644
 --- a/target/linux/airoha/image/Makefile
 +++ b/target/linux/airoha/image/Makefile
 @@ -1,6 +1,7 @@
@@ -1620,10 +1643,10 @@ index 52fcaaad54..b412b0297c 100644
 +loadaddr-$(CONFIG_TARGET_airoha_an7563) := 0x80200000
  loadaddr-$(CONFIG_TARGET_airoha_an7581) := 0x80200000
  loadaddr-$(CONFIG_TARGET_airoha_an7583) := 0x80200000
- loadaddr-$(CONFIG_TARGET_airoha_en7523) := 0x80200000
+ loadaddr-$(CONFIG_TARGET_airoha_an7589) := 0x80200000
 diff --git a/target/linux/airoha/image/an7563.mk b/target/linux/airoha/image/an7563.mk
 new file mode 100644
-index 0000000000..7e352f0d4a
+index 0000000..7e352f0
 --- /dev/null
 +++ b/target/linux/airoha/image/an7563.mk
 @@ -0,0 +1,30 @@
@@ -1658,5 +1681,5 @@ index 0000000000..7e352f0d4a
 +endef
 +TARGET_DEVICES += xiaomi_be5000
 -- 
-2.47.3
+2.45.1.windows.1
 

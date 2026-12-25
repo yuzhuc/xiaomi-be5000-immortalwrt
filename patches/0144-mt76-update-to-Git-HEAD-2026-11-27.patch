@@ -1,7 +1,7 @@
-From bc9f4e920b9e0b4855537b4e4113c12b105177a1 Mon Sep 17 00:00:00 2001
+From 0d20ba5af8e8261bcbf069f1172db9fc4c6f5ff9 Mon Sep 17 00:00:00 2001
 From: Pavel Bragin <pabragin@yandex.ru>
 Date: Sat, 28 Nov 2026 21:11:11 +0000
-Subject: [PATCH 144/162] mt76: update to Git HEAD (2026-11-27)
+Subject: [PATCH] mt76: update to Git HEAD (2026-11-27)
 
 248 upstream commits, among them the RX PN check of group addressed frames, MCU reset handling, PS state at a reset and MLO link fixes for mt7996. The AN7552 NPU patch is rebased onto the new PN check (now also run at the reorder release): the NPU keeps checking the pairwise counters. 950 is dropped (upstream checks hw_init_done itself), 100 and 101 are upstream.
 ---
@@ -15,34 +15,19 @@ Subject: [PATCH 144/162] mt76: update to Git HEAD (2026-11-27)
  ...996-reset-radio-before-bus-mastering.patch |  14 +-
  .../994-mt7996-allow-disabling-the-npu.patch  |   2 +-
  9 files changed, 400 insertions(+), 295 deletions(-)
+---
+ ...7996-cleanup-dma-on-mcu-init-failure.patch |   6 +-
+ ...953-mt7996-protect-beacon-link-reads.patch |  81 +--
+ ...-mt7996-skip-rro-start-when-disabled.patch |   4 +-
+ .../mt76/patches/990-an7552-source-npu.patch  | 554 ++++++++++--------
+ ...1-mt76-dma-skip-dropped-mpdu-buffers.patch |  16 +-
+ ...t7996-stop-bus-mastering-on-shutdown.patch |  10 +-
+ ...996-reset-radio-before-bus-mastering.patch |  14 +-
+ .../994-mt7996-allow-disabling-the-npu.patch  |   2 +-
+ 8 files changed, 396 insertions(+), 291 deletions(-)
 
-diff --git a/package/kernel/mt76/Makefile b/package/kernel/mt76/Makefile
-index f9d7de64c1..976fa90b01 100644
---- a/package/kernel/mt76/Makefile
-+++ b/package/kernel/mt76/Makefile
-@@ -1,16 +1,16 @@
- include $(TOPDIR)/rules.mk
- 
- PKG_NAME:=mt76
--PKG_RELEASE:=2
-+PKG_RELEASE:=1
- 
- PKG_LICENSE:=BSD-3-Clause-Clear
- PKG_LICENSE_FILES:=
- 
- PKG_SOURCE_URL:=https://github.com/openwrt/mt76
- PKG_SOURCE_PROTO:=git
--PKG_SOURCE_DATE:=2026-10-28
--PKG_SOURCE_VERSION:=0936617dc529ff9da0385221d3fa6de732231177
--PKG_MIRROR_HASH:=3a3844097e66021f21f0ec8508cb740ef6536a2243f74c47fd5a898edb26839f
-+PKG_SOURCE_DATE:=2026-11-27
-+PKG_SOURCE_VERSION:=10be1829783cff271f5e81111258387a72b5192b
-+PKG_MIRROR_HASH:=c85dfb81e4968a6c46830cd4240a71bff0e6e27d1fd4169def3aac26d3dc9c26
- 
- PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
- PKG_USE_NINJA:=0
 diff --git a/package/kernel/mt76/patches/952-mt7996-cleanup-dma-on-mcu-init-failure.patch b/package/kernel/mt76/patches/952-mt7996-cleanup-dma-on-mcu-init-failure.patch
-index 0d4ad8666e..6ffb5b9cca 100644
+index 0d4ad86..6ffb5b9 100644
 --- a/package/kernel/mt76/patches/952-mt7996-cleanup-dma-on-mcu-init-failure.patch
 +++ b/package/kernel/mt76/patches/952-mt7996-cleanup-dma-on-mcu-init-failure.patch
 @@ -6,14 +6,18 @@ must release the resources allocated before the failed firmware request.
@@ -66,7 +51,7 @@ index 0d4ad8666e..6ffb5b9cca 100644
  +		mt7996_irq_disable(dev, ~0);
  +		tasklet_kill(&dev->mt76.irq_tasklet);
 diff --git a/package/kernel/mt76/patches/953-mt7996-protect-beacon-link-reads.patch b/package/kernel/mt76/patches/953-mt7996-protect-beacon-link-reads.patch
-index 1a44a17a51..7f70e6c01b 100644
+index 1a44a17..7f70e6c 100644
 --- a/package/kernel/mt76/patches/953-mt7996-protect-beacon-link-reads.patch
 +++ b/package/kernel/mt76/patches/953-mt7996-protect-beacon-link-reads.patch
 @@ -6,9 +6,11 @@ state under RCU before sending MCU commands, which may sleep.
@@ -226,7 +211,7 @@ index 1a44a17a51..7f70e6c01b 100644
 + 			  struct ieee80211_bss_conf *link_conf, bool enabled);
   int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
 diff --git a/package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch b/package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch
-index 3cbedfa1db..00a5b89afe 100644
+index 3cbedfa..00a5b89 100644
 --- a/package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch
 +++ b/package/kernel/mt76/patches/954-mt7996-skip-rro-start-when-disabled.patch
 @@ -15,9 +15,11 @@ On an MT7992 with RRO disabled, this prevents four NAPI deletion warnings
@@ -243,7 +228,7 @@ index 3cbedfa1db..00a5b89afe 100644
   	u32 irq_mask;
   
 diff --git a/package/kernel/mt76/patches/990-an7552-source-npu.patch b/package/kernel/mt76/patches/990-an7552-source-npu.patch
-index 50b3e16a09..63c3d95d08 100644
+index 50b3e16..63c3d95 100644
 --- a/package/kernel/mt76/patches/990-an7552-source-npu.patch
 +++ b/package/kernel/mt76/patches/990-an7552-source-npu.patch
 @@ -1,7 +1,43 @@
@@ -1544,7 +1529,7 @@ index 50b3e16a09..63c3d95d08 100644
   EXPORT_SYMBOL_GPL(mt76_npu_init);
   
 diff --git a/package/kernel/mt76/patches/991-mt76-dma-skip-dropped-mpdu-buffers.patch b/package/kernel/mt76/patches/991-mt76-dma-skip-dropped-mpdu-buffers.patch
-index f9abc41165..e02b3ba8ef 100644
+index f9abc41..e02b3ba 100644
 --- a/package/kernel/mt76/patches/991-mt76-dma-skip-dropped-mpdu-buffers.patch
 +++ b/package/kernel/mt76/patches/991-mt76-dma-skip-dropped-mpdu-buffers.patch
 @@ -14,10 +14,10 @@ Skip buffers until the last one of the MPDU and free a partial rx_head.
@@ -1613,7 +1598,7 @@ index f9abc41165..e02b3ba8ef 100644
   	int ndesc;
 -
 diff --git a/package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch b/package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch
-index 7398d1bb3f..6f47759f3f 100644
+index 7398d1b..6f47759 100644
 --- a/package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch
 +++ b/package/kernel/mt76/patches/992-mt7996-stop-bus-mastering-on-shutdown.patch
 @@ -7,9 +7,11 @@ next image.
@@ -1641,7 +1626,7 @@ index 7398d1bb3f..6f47759f3f 100644
   	.probe		= mt7996_pci_probe,
   	.remove		= mt7996_pci_remove,
 diff --git a/package/kernel/mt76/patches/993-mt7996-reset-radio-before-bus-mastering.patch b/package/kernel/mt76/patches/993-mt7996-reset-radio-before-bus-mastering.patch
-index e08cea7009..17c820edda 100644
+index e08cea7..17c820e 100644
 --- a/package/kernel/mt76/patches/993-mt7996-reset-radio-before-bus-mastering.patch
 +++ b/package/kernel/mt76/patches/993-mt7996-reset-radio-before-bus-mastering.patch
 @@ -10,9 +10,11 @@ from the shutdown hook.
@@ -1687,7 +1672,7 @@ index e08cea7009..17c820edda 100644
   	.probe		= mt7996_pci_probe,
   	.remove		= mt7996_pci_remove,
 diff --git a/package/kernel/mt76/patches/994-mt7996-allow-disabling-the-npu.patch b/package/kernel/mt76/patches/994-mt7996-allow-disabling-the-npu.patch
-index 0720d04f4a..16c8921a78 100644
+index 0720d04..16c8921 100644
 --- a/package/kernel/mt76/patches/994-mt7996-allow-disabling-the-npu.patch
 +++ b/package/kernel/mt76/patches/994-mt7996-allow-disabling-the-npu.patch
 @@ -9,7 +9,7 @@ npu_enable (default on) so that such setups can skip the NPU.
@@ -1700,5 +1685,5 @@ index 0720d04f4a..16c8921a78 100644
  +++ b/mt7996/pci.c
  @@ -11,6 +11,10 @@
 -- 
-2.47.3
+2.45.1.windows.1
 
