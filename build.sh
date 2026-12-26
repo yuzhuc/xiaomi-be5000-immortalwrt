@@ -61,8 +61,12 @@ fi
 cp "$HERE/config/diffconfig" .config
 make defconfig -s
 
-# 4. Build.
-make -j"$(nproc 2>/dev/null || echo 4)"
+# 4. Build. A silent make hides the real error on failure; the verbose
+# re-run resumes from .buildstamps, so only the failed target rebuilds.
+if ! make -j"$(nproc 2>/dev/null || echo 4)"; then
+	echo 'Build failed; re-running with V=s to capture the error'
+make -j1 V=s
+fi
 
 # 5. Collect the images next to this script.
 mkdir -p "$HERE/firmware/immortalwrt"
