@@ -18,21 +18,33 @@ git config user.email "${BE5000_GIT_EMAIL:-yuzhuc@users.noreply.github.com}"
 # 1. The BE5000 patch series, in order. Patches already committed (after a
 #    stopped run) are skipped, so 'sh build.sh' resumes after a conflict.
 git checkout -B be5000-immortal
-patch_id=$(cat "$HERE"/patches/*.patch | sha256sum | cut -d' ' -f1)
-if [ -f .git/be5000-base ]; then
-	base=$(git rev-parse --verify "$(cat .git/be5000-base)^{commit}" 2>/dev/null || true)
-	if [ -n "$base" ] && [ "$(cat .git/be5000-patches 2>/dev/null || true)" != "$patch_id" ]; then
-		if [ -d .git/rebase-apply ]; then
-			git am --abort
+
+# A fresh clone gives every source file a new mtime, which makes OpenWrt
+# invalidate cached stamps. In CI, age them when the restored cache was made
+# from the same upstream commit; content hashes still trigger needed rebuilds.
+age_source=0
+if [ "${BE5000_CI_CACHE:-0}" = 1 ]; then
+	base_sha=$(git rev-parse HEAD)
+	marker=build_dir/.be5000-base
+	if [ -f "$marker" ]; then
+		if [ "$(cat "$marker")" = "$base_sha" ]; then
+			age_source=1
 		fi
-		git reset --hard "$base"
+	elif [ -d staging_dir/host/stamp ]; then
+		base_ts=$(git show -s --format=%ct HEAD)
+		cache_ts=$(stat -c %Y staging_dir/host/.prereq-build 2>/dev/null || echo 0)
+		if [ "$base_ts" -le "$cache_ts" ]; then
+			age_source=1
+		fi
 	fi
+	mkdir -p build_dir
+	echo "$base_sha" > "$marker"
 fi
+
 if [ -d .git/rebase-apply ]; then
 	echo "a 'git am' is in progress: resolve it ('git am --continue' or 'git am --abort'), then re-run" >&2
 	exit 1
 fi
-git checkout -- feeds.conf.default 2>/dev/null || true
 total=$(ls "$HERE"/patches/*.patch | wc -l)
 n=0
 for p in "$HERE"/patches/*.patch; do
@@ -48,7 +60,6 @@ for p in "$HERE"/patches/*.patch; do
 		exit 1
 	}
 done
-echo "$patch_id" > .git/be5000-patches
 
 # 2. Feeds: immortalwrt's own plus the third-party feeds that the VPN
 #    packages of config/diffconfig need. A package missing from every feed
@@ -69,10 +80,8 @@ fi
 ./scripts/feeds update -a
 ./scripts/feeds install -a
 
-# A cache migration restores build stamps into a fresh checkout. Age the
-# source once so those stamps stay valid; OpenWrt still keys rebuilds on the
-# content hashes in its kernel and package stamp names.
-if [ "${BE5000_AGE_SOURCE:-0}" = 1 ]; then
+# Age the freshly cloned source when the restored build stamps match it.
+if [ "$age_source" = 1 ]; then
 	git ls-files -z | xargs -0 -r touch -h -d @1 --
 	for d in feeds package/feeds target/linux/feeds; do
 		if [ -e "$d" ]; then
