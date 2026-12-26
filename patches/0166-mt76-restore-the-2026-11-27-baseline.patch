@@ -1,0 +1,77 @@
+From ce773849fc3d6775a9bc45deb15cca4f551a9bdb Mon Sep 17 00:00:00 2001
+From: yuzhuc <168732020+by-yoyo@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 01:54:39 +0800
+Subject: [PATCH] mt76: restore the 2026-11-27 baseline for the BE5000 series
+
+The series rebases the mt76 patches onto the 2026-11-27 source, but the Makefile hunks were lost from 0144/0147/0155 and the 951 removal from 0030. Point the package back at 2026-11-27 and drop 951, which upstream now covers, so the whole patch stack applies.
+---
+ package/kernel/mt76/Makefile                  |  6 +--
+ ...mt7996-quiesce-rx-before-dma-cleanup.patch | 39 -------------------
+ 2 files changed, 3 insertions(+), 42 deletions(-)
+ delete mode 100644 package/kernel/mt76/patches/951-mt7996-quiesce-rx-before-dma-cleanup.patch
+
+diff --git a/package/kernel/mt76/Makefile b/package/kernel/mt76/Makefile
+index 60719ef..5aa6914 100644
+--- a/package/kernel/mt76/Makefile
++++ b/package/kernel/mt76/Makefile
+@@ -8,9 +8,9 @@ PKG_LICENSE_FILES:=
+ 
+ PKG_SOURCE_URL:=https://github.com/openwrt/mt76
+ PKG_SOURCE_PROTO:=git
+-PKG_SOURCE_DATE:=2026-12-17
+-PKG_SOURCE_VERSION:=8ff5a5a13ace9dc7156bd53644243b30d9ef7df9
+-PKG_MIRROR_HASH:=0d3830403a1e03c10671eedf0cce4ad17f71132f69377de5bc839f2c2fea5e21
++PKG_SOURCE_DATE:=2026-11-27
++PKG_SOURCE_VERSION:=10be1829783cff271f5e81111258387a72b5192b
++PKG_MIRROR_HASH:=c85dfb81e4968a6c46830cd4240a71bff0e6e27d1fd4169def3aac26d3dc9c26
+ 
+ PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
+ PKG_USE_NINJA:=0
+diff --git a/package/kernel/mt76/patches/951-mt7996-quiesce-rx-before-dma-cleanup.patch b/package/kernel/mt76/patches/951-mt7996-quiesce-rx-before-dma-cleanup.patch
+deleted file mode 100644
+index 99c799c..0000000
+--- a/package/kernel/mt76/patches/951-mt7996-quiesce-rx-before-dma-cleanup.patch
++++ /dev/null
+@@ -1,39 +0,0 @@
+-From: Iscle <albertiscle9@gmail.com>
+-Subject: [PATCH] mt76: mt7996: stop receive polling before DMA cleanup
+-
+-Disable receive NAPI before freeing DMA page pools. This prevents polling
+-from accessing released queue buffers during initialization failure.
+-
+-Signed-off-by: Iscle <albertiscle9@gmail.com>
+----
+---- a/mt7996/init.c
+-+++ b/mt7996/init.c
+-@@ -1827,6 +1827,8 @@
+- 
+- void mt7996_unregister_device(struct mt7996_dev *dev)
+- {
+-+	int i;
+-+
+- 	cancel_work_sync(&dev->dump_work);
+- 	cancel_work_sync(&dev->wed_rro.work);
+- 	cancel_work_sync(&dev->reset_work);
+-@@ -1839,11 +1841,18 @@
+- 	mt7996_wed_rro_free(dev);
+- 	mt7996_mcu_exit(dev);
+- 	mt7996_tx_token_put(dev);
+-+	/* Stop RX polling before deleting NAPI and destroying its page pools. */
+-+	clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
+-+	mt7996_irq_disable(dev, ~0);
+-+	tasklet_disable(&dev->mt76.irq_tasklet);
+-+	mt76_for_each_q_rx(&dev->mt76, i) {
+-+		if (dev->mt76.napi[i].poll_list.next)
+-+			napi_disable(&dev->mt76.napi[i]);
+-+	}
+- 	mt7996_dma_cleanup(dev);
+- 	if (mt7996_has_hwrro(dev) &&
+- 	    !mtk_wed_device_active(&dev->mt76.mmio.wed))
+- 		mt7996_rro_msdu_page_map_free(dev);
+--	tasklet_disable(&dev->mt76.irq_tasklet);
+- 
+- 	mt76_free_device(&dev->mt76);
+- }
+-- 
+2.45.1.windows.1
+
