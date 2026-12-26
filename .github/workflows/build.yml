@@ -46,6 +46,19 @@ jobs:
         working-directory: .
         run: sh build.sh ./immortalwrt-src
 
+      # A failed build still leaves a useful toolchain/source cache for the next fix.
+      - name: Save partial build cache
+        if: failure()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ./immortalwrt-src/build_dir
+            ./immortalwrt-src/staging_dir
+            ./immortalwrt-src/dl
+            ./immortalwrt-src/feeds
+            ./immortalwrt-src/.ccache
+          key: be5000-partial-${{ github.sha }}-${{ github.run_id }}
+
       - name: Collect images
         run: |
           ls -la firmware/immortalwrt/
