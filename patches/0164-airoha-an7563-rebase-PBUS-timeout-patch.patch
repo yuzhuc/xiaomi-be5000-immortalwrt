@@ -1,0 +1,82 @@
+From d58e1754d77eaf06509ae0173f4b55349981c4c7 Mon Sep 17 00:00:00 2001
+From: yuzhuc <168732020+by-yoyo@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:35:24 +0800
+Subject: [PATCH 164/164] airoha: an7563: rebase the PBUS timeout patch onto
+ main
+
+---
+ ...rm-the-PBUS-access-timeout-on-AN7563.patch | 32 +++++++++----------
+ 1 file changed, 15 insertions(+), 17 deletions(-)
+
+diff --git a/target/linux/airoha/patches-6.18/988-clk-en7523-arm-the-PBUS-access-timeout-on-AN7563.patch b/target/linux/airoha/patches-6.18/988-clk-en7523-arm-the-PBUS-access-timeout-on-AN7563.patch
+index a031d8c..8a7105e 100644
+--- a/target/linux/airoha/patches-6.18/988-clk-en7523-arm-the-PBUS-access-timeout-on-AN7563.patch
++++ b/target/linux/airoha/patches-6.18/988-clk-en7523-arm-the-PBUS-access-timeout-on-AN7563.patch
+@@ -26,9 +26,9 @@ Register values from the AN7563 series of lukasz1992
+  #include <linux/io.h>
+  #include <linux/mfd/syscon.h>
+  #include <linux/of_platform.h>
+-@@ -41,6 +42,14 @@
+- #define   REG_RESET_CONTROL_PCIE1	BIT(27)
+- #define   REG_RESET_CONTROL_PCIE2	BIT(26)
++@@ -46,6 +47,14 @@
++ #define REG_HIR				0x064
++ #define   REG_HIR_MASK			GENMASK(31, 16)
+  /* EN7581 */
+ +/* AN7563: PBUS access timeout, as pbus_timeout_init() in the vendor ecnt_scu.c */
+ +#define REG_NP_SCU_PB_TO_ERR		0x3c
+@@ -39,14 +39,12 @@ Register values from the AN7563 series of lukasz1992
+ +#define REG_MON_TMR_ASIC_PBUS_CLK	0x10000000
+ +#define REG_MON_TMR_PBUS_TOUT_EN	BIT(30)
+  #define REG_NP_SCU_PCIC			0x88
+- #define REG_PCIE_CTRL			GENMASK(7, 0)
+  #define REG_NP_SCU_SSR3			0x94
+-@@ -1317,8 +1326,57 @@
+- 	phy_provider = devm_of_phy_provider_register(dev, en7581_serdes_phy_xlate);
+- 
++ #define REG_SSUSB_HSGMII_SEL_MASK	BIT(29)
++@@ -1895,6 +1904,55 @@ static int en7581_serdes_phy_register(struct device *dev)
+  	return PTR_ERR_OR_ZERO(phy_provider);
+-+}
+-+
++ }
++ 
+ +static irqreturn_t an7563_pbus_timeout_irq(int irq, void *data)
+ +{
+ +	struct platform_device *pdev = data;
+@@ -64,8 +62,8 @@ Register values from the AN7563 series of lukasz1992
+ +			    FIELD_GET(REG_PB_TO_ERR_ADDR, addr));
+ +
+ +	return IRQ_HANDLED;
+- }
+- 
+++}
+++
+ +/*
+ + * The boot loader leaves the PBUS bus monitor off (MON_TMR 0x3fffffff),
+ + * so an access to a block that does not answer (in reset, without a
+@@ -97,15 +95,15 @@ Register values from the AN7563 series of lukasz1992
+ +}
+ +
+  static int en7581_clk_hw_init(struct platform_device *pdev,
+- 			      const struct en_clk_soc_data *soc_data,
+  			      struct clk_hw_onecell_data *clk_data)
+-@@ -1347,6 +1405,9 @@
++ {
++@@ -1914,6 +1972,9 @@ static int en7581_clk_hw_init(struct platform_device *pdev,
+  
+  	priv->base = base;
+  
+-+	if (of_device_is_compatible(dev->of_node, "airoha,an7563-scu"))
+++	if (of_device_is_compatible(pdev->dev.of_node, "airoha,an7563-scu"))
+ +		an7563_pbus_timeout_init(pdev, base);
+ +
+- 	err = en75xx_register_clocks(&pdev->dev, soc_data, clk_data, map, clk_map);
+- 	if (err)
+- 		return err;
++ 	ret = en7581_register_clocks(&pdev->dev, clk_data, map, base);
++ 	if (ret)
++ 		return ret;
+-- 
+2.45.1.windows.1
+
