@@ -1,0 +1,42 @@
+From 045870dec2e7d82a6c61df82bebb07dcc16e3403 Mon Sep 17 00:00:00 2001
+From: yuzhuc <168732020+by-yoyo@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 00:45:34 +0800
+Subject: [PATCH 165/165] airoha: an7563: rebase the mt7530 MFC trap patch onto
+ main
+
+---
+ ...530-trap-frames-to-conduit-in-MFC-on-EN7581.patch | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch b/target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch
+index 0477202..abffb55 100644
+--- a/target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch
++++ b/target/linux/airoha/patches-6.18/991-v7.4-net-dsa-mt7530-trap-frames-to-conduit-in-MFC-on-EN7581.patch
+@@ -20,18 +20,18 @@ Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+ ---
+ --- a/drivers/net/dsa/mt7530.c
+ +++ b/drivers/net/dsa/mt7530.c
+-@@ -3319,10 +3319,14 @@
+- 
++@@ -3305,12 +3305,13 @@ mt753x_conduit_state_change(struct dsa_switch *ds,
+  	/* Set the CPU port to trap frames to for MT7530. Trapped frames will be
+  	 * forwarded to the numerically smallest CPU port whose conduit
+--	 * interface is up.
+-+	 * interface is up. On EN7581, trapped BPDUs do not reach the CPU port
++ 	 * interface is up. On EN7581, trapped BPDUs do not reach the CPU port
++-	 * without this, even with the CPU port bitmap set. AN7583 is set up
++-	 * the same way as EN7581.
+ +	 * without this, even with the CPU port bitmap set. AN7583 and AN7563
+ +	 * are set up the same way as EN7581.
+  	 */
+  	if (priv->id != ID_MT7530 && priv->id != ID_MT7621 &&
+--	    priv->id != ID_EN7528)
+-+	    priv->id != ID_EN7528 &&
++ 	    priv->id != ID_EN7528 &&
++-	    priv->id != ID_EN7581 && priv->id != ID_AN7583)
+ +	    priv->id != ID_EN7581 && priv->id != ID_AN7583 &&
+ +	    priv->id != ID_AN7563)
+  		return;
+-- 
+2.45.1.windows.1
+
