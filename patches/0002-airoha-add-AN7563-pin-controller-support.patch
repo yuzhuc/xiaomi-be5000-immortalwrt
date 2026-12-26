@@ -1,4 +1,4 @@
-From 8de30a20e228d5b90482e77b1537c171da039bab Mon Sep 17 00:00:00 2001
+From 9b80757b5ea6224d90dc3e761b53b5641599e446 Mon Sep 17 00:00:00 2001
 From: Ray Liu <ray.xy.liu@gmail.com>
 Date: Fri, 25 Sep 2026 05:46:05 +0200
 Subject: [PATCH] airoha: add AN7563 pin controller support
@@ -10,29 +10,29 @@ a separate driver so the existing SoC variants keep their own pin data.
 Signed-off-by: Ray Liu <ray.xy.liu@gmail.com>
 Signed-off-by: Iscle <albertiscle9@gmail.com>
 ---
- ...l-airoha-add-support-for-AN7563-pins.patch | 1656 +++++++++++++++++
- 1 file changed, 1656 insertions(+)
+ ...l-airoha-add-support-for-AN7563-pins.patch | 1658 +++++++++++++++++
+ 1 file changed, 1658 insertions(+)
  create mode 100644 target/linux/airoha/patches-6.18/203-pinctrl-airoha-add-support-for-AN7563-pins.patch
 
 diff --git a/target/linux/airoha/patches-6.18/203-pinctrl-airoha-add-support-for-AN7563-pins.patch b/target/linux/airoha/patches-6.18/203-pinctrl-airoha-add-support-for-AN7563-pins.patch
 new file mode 100644
-index 0000000..cae8b69
+index 0000000..1d8cd97
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/203-pinctrl-airoha-add-support-for-AN7563-pins.patch
-@@ -0,0 +1,1656 @@
+@@ -0,0 +1,1658 @@
 +From: Ray Liu <ray.xy.liu@gmail.com>
 +Date: Fri, 25 Sep 2026 05:46:05 +0200
 +Subject: [PATCH] pinctrl: airoha: add AN7563 pin data as a separate driver
 +
 +Adapt AN7563 pin data to the split Airoha pinctrl framework.
-+Rebased onto main: 202-29 now creates pinctrl-an7563.c; this adds the
-+BE5000 pin groups on top of it.
++Rebased onto main: 202-29/202-30/202-34 now shape pinctrl-an7563.c;
++this adds the BE5000 pin groups on top of that state.
 +
 +Signed-off-by: Ray Liu <ray.xy.liu@gmail.com>
 +Signed-off-by: Iscle <albertiscle9@gmail.com>
 +---
-+ drivers/pinctrl/airoha/pinctrl-an7563.c | 1294 ++++++++-----
-+ 1 file changed, 893 insertions(+), 401 deletions(-)
++ drivers/pinctrl/airoha/pinctrl-an7563.c | 1296 ++++++++-----
++ 1 file changed, 893 insertions(+), 403 deletions(-)
 +
 +diff --git a/drivers/pinctrl/airoha/pinctrl-an7563.c b/drivers/pinctrl/airoha/pinctrl-an7563.c
 +--- a/drivers/pinctrl/airoha/pinctrl-an7563.c
@@ -1587,7 +1587,7 @@ index 0000000..cae8b69
 + 	PINCTRL_CONF_DESC(0, REG_GPIO_L_E4, BIT(0)),
 + 	PINCTRL_CONF_DESC(1, REG_GPIO_L_E4, BIT(1)),
 + 	PINCTRL_CONF_DESC(2, REG_GPIO_L_E4, BIT(2)),
-+@@ -1054,62 +1548,60 @@ static const struct airoha_pinctrl_conf pinctrl_drive_e4_conf[] = {
++@@ -1054,64 +1548,60 @@ static const struct airoha_pinctrl_conf pinctrl_drive_e4_conf[] = {
 + 	PINCTRL_CONF_DESC(37, REG_I2C_SDA_E4, UART1_RXD_E4_MASK),
 + };
 + 
@@ -1602,12 +1602,14 @@ index 0000000..cae8b69
 + 	.chip_scu_compatible = "airoha,en7581-chip-scu",
 + 	.pinctrl_name = KBUILD_MODNAME,
 + 	.pinctrl_owner = THIS_MODULE,
++-	.gpio_regs = &airoha_gpiochip_regs_64,
 +-	.pins = pinctrl_pins,
 +-	.num_pins = ARRAY_SIZE(pinctrl_pins),
 +-	.grps = pinctrl_groups,
 +-	.num_grps = ARRAY_SIZE(pinctrl_groups),
 +-	.funcs = pinctrl_funcs,
 +-	.num_funcs = ARRAY_SIZE(pinctrl_funcs),
++-	.num_irq_pins = AIROHA_NUM_PINS,
 ++	.pins = an7563_pinctrl_pins,
 ++	.num_pins = ARRAY_SIZE(an7563_pinctrl_pins),
 ++	.grps = an7563_pinctrl_groups,
