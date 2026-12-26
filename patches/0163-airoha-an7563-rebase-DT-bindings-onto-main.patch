@@ -1,0 +1,122 @@
+From 172501c1ff85fcd9884f70974330817da5fe2c2c Mon Sep 17 00:00:00 2001
+From: yuzhuc <168732020+by-yoyo@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:21:45 +0800
+Subject: [PATCH 163/163] airoha: an7563: rebase the DT bindings onto main's 6.18.68
+ state
+
+Main's AN7589 patches already added an7583/an7589 to the shared DT bindings, so 953 no longer applied. Keep the existing entries and add the an7563 compatibles and fallback branches; resets are only required for the mediatek,mt7621-i2c compatible.
+---
+ ...s-airoha-describe-an7563-peripherals.patch | 49 +++++++++----------
+ 1 file changed, 22 insertions(+), 27 deletions(-)
+
+diff --git a/target/linux/airoha/patches-6.18/953-dt-bindings-airoha-describe-an7563-peripherals.patch b/target/linux/airoha/patches-6.18/953-dt-bindings-airoha-describe-an7563-peripherals.patch
+index 31c95d6..de32e45 100644
+--- a/target/linux/airoha/patches-6.18/953-dt-bindings-airoha-describe-an7563-peripherals.patch
++++ b/target/linux/airoha/patches-6.18/953-dt-bindings-airoha-describe-an7563-peripherals.patch
+@@ -11,17 +11,22 @@ Index: linux-6.18.64/Documentation/devicetree/bindings/arm/airoha,en7581-chip-sc
+ ===================================================================
+ --- linux-6.18.64.orig/Documentation/devicetree/bindings/arm/airoha,en7581-chip-scu.yaml
+ +++ linux-6.18.64/Documentation/devicetree/bindings/arm/airoha,en7581-chip-scu.yaml
+-@@ -16,10 +16,14 @@ description:
++@@ -16,12 +16,17 @@ description:
+  
+  properties:
+    compatible:
+ -    items:
+ -      - enum:
+ -          - airoha,en7581-chip-scu
++-          - airoha,an7583-chip-scu
++-          - airoha,an7589-chip-scu
+ -      - const: syscon
+ +    oneOf:
+ +      - items:
+-+          - const: airoha,en7581-chip-scu
+++          - enum:
+++              - airoha,en7581-chip-scu
+++              - airoha,an7583-chip-scu
+++              - airoha,an7589-chip-scu
+ +          - const: syscon
+ +      - items:
+ +          - const: airoha,an7563-chip-scu
+@@ -51,28 +56,19 @@ Index: linux-6.18.64/Documentation/devicetree/bindings/clock/airoha,en7523-scu.y
+ ===================================================================
+ --- linux-6.18.64.orig/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
+ +++ linux-6.18.64/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
+-@@ -28,11 +28,15 @@ description: |
+- 
+- properties:
+-   compatible:
+--    items:
+-+    oneOf:
++@@ -32,6 +32,7 @@ properties:
+        - enum:
++           - airoha,an7583-scu
++           - airoha,an7589-scu
+++          - airoha,an7563-scu
+            - airoha,en7523-scu
+            - airoha,en7581-scu
+-           - airoha,an7583-scu
+-+      - items:
+-+          - const: airoha,an7563-scu
+-+          - const: airoha,en7581-scu
+-+          - const: syscon
+  
+-   reg:
+-     items:
+ Index: linux-6.18.64/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml
+ ===================================================================
+ --- linux-6.18.64.orig/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml
+ +++ linux-6.18.64/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.yaml
+-@@ -11,10 +11,21 @@ title: Mediatek MT7621/MT7628 I2C master
++@@ -15,6 +15,13 @@ description:
+  
+  allOf:
+    - $ref: /schemas/i2c/i2c-controller.yaml#
+@@ -86,16 +82,17 @@ Index: linux-6.18.64/Documentation/devicetree/bindings/i2c/mediatek,mt7621-i2c.y
+  
+  properties:
+    compatible:
+--    const: mediatek,mt7621-i2c
+-+    oneOf:
+-+      - const: mediatek,mt7621-i2c
++@@ -25,6 +32,9 @@ properties:
++       - items:
++           - const: airoha,an7589-i2c
++           - const: mediatek,mt7621-i2c
+ +      - items:
+ +          - const: airoha,an7563-i2c
+ +          - const: mediatek,mt7621-i2c
+  
+    reg:
+      maxItems: 1
+-@@ -34,7 +45,6 @@ properties:
++@@ -44,7 +54,6 @@ properties:
+  required:
+    - compatible
+    - reg
+@@ -458,13 +455,10 @@ Index: linux-6.18.64/Documentation/devicetree/bindings/spi/airoha,en7581-snand.y
+ ===================================================================
+ --- linux-6.18.64.orig/Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml
+ +++ linux-6.18.64/Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml
+-@@ -14,7 +14,12 @@ allOf:
+- 
+- properties:
+-   compatible:
+--    const: airoha,en7581-snand
+-+    oneOf:
+-+      - const: airoha,en7581-snand
++@@ -21,6 +21,10 @@ properties:
++               - airoha,an7589-snand
++               - airoha,en7523-snand
++           - const: airoha,en7581-snand
+ +      - items:
+ +          - const: airoha,an7563-snand
+ +          - const: airoha,en7523-snand
+@@ -472,3 +466,4 @@ Index: linux-6.18.64/Documentation/devicetree/bindings/spi/airoha,en7581-snand.y
+  
+    reg:
+      items:
++
+-- 
+2.45.1.windows.1
+
